@@ -1,4 +1,4 @@
-import { Scene } from 'three/webgpu';
+import { Scene, Vector3 } from 'three/webgpu';
 import { copyState, createCar, createState, interpolateState } from './game/car.js';
 import { createColliders } from './game/colliders.js';
 import { createRecorder, parseGhost } from './game/ghost.js';
@@ -12,9 +12,11 @@ import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
-import { addPlaceholderLight } from './render/light.js';
 import { createMaterials } from './render/materials.js';
 import { createRenderer } from './render/renderer.js';
+import { createSky } from './render/sky.js';
+import { applySoftShadow, followShadow } from './render/softShadow.js';
+import { chooseBearing } from './render/sunPath.js';
 import { generateTextures } from './render/textures.js';
 import { MAX_FRAME, startLoop, STEP } from './loop.js';
 
@@ -39,6 +41,7 @@ function showMessage(title, text, button) {
 }
 
 const FLY_SPEED = 30; // m/s
+const SHADOW_LEAD = 50; // metres
 
 // Keeps the canvas and camera at the window's size.
 function fitWindow(renderer, camera) {
@@ -57,21 +60,27 @@ const stopped = () => showMessage('The game stopped', 'Something went wrong. Rel
 // The ?lab page, for judging materials on their own.
 async function startLab(renderer, textures) {
   const { createLab } = await import('./render/lab.js');
-  const lab = createLab(renderer, textures);
+  const lab = await createLab(renderer, textures);
   hud.hidden = true;
   fitWindow(renderer, lab.camera);
   window.__rally.lab = lab;
-  return startLoop(() => {}, () => renderer.render(lab.scene, lab.camera), stopped);
+  return startLoop(() => {}, () => {
+    lab.update();
+    renderer.render(lab.scene, lab.camera);
+  }, stopped);
 }
 
-function startScene(renderer, textures) {
+async function startScene(renderer, textures) {
   const params = new URLSearchParams(location.search);
   const stage = createStage(params.get('stage') ?? '');
   const terrain = createTerrain(stage);
 
   const scene = new Scene();
-  const { sun } = addPlaceholderLight(renderer, scene);
-  const materials = createMaterials(textures, sun);
+  const sky = await createSky(renderer, scene, { bearing: chooseBearing(terrain, stage.length) });
+  const { sun } = sky;
+  renderer.shadowMap.enabled = true;
+  applySoftShadow(sun, { taps: 16 });
+  const materials = createMaterials(textures, sky.uniforms);
   const view = createCamera(terrain);
   const { camera } = view;
   scene.add(buildGround(stage, terrain, materials));
@@ -153,6 +162,14 @@ function startScene(renderer, textures) {
     camera.lookAt(to.x, to.y + 0.8, to.z);
   };
 
+  // Shadows are drawn round a point ahead of the camera, on the ground there.
+  const aim = new Vector3();
+  const aimShadow = () => {
+    camera.getWorldDirection(aim).setY(0).normalize().multiplyScalar(SHADOW_LEAD).add(camera.position);
+    aim.y = terrain.height(aim.x, aim.z);
+    followShadow(sun, aim);
+  };
+
   const fly = params.has('fly');
   hud.hidden = fly;
   let s = 0;
@@ -162,6 +179,8 @@ function startScene(renderer, textures) {
     get rival() { return rival; },
     get result() { return result; },
   };
+  window.__rally.sky = sky;
+  window.__rally.softShadow = options => applySoftShadow(sun, options);
   window.__rally.storage = storage;
   window.__rally.ghostCar = ghostCar;
   // Imports a ghost, as text or an object, and restarts against it. saved is false
@@ -224,6 +243,7 @@ function startScene(renderer, textures) {
         ghostCar.update(rival, race.time + after - lag, shown, camera);
         readout(race, rival, result?.note);
       }
+      aimShadow();
       renderer.render(scene, camera);
     },
     stopped,
@@ -254,7 +274,7 @@ async function start() {
   if (lost) return; // the message is already up
   stop = new URLSearchParams(location.search).has('lab')
     ? await startLab(renderer, textures)
-    : startScene(renderer, textures);
+    : await startScene(renderer, textures);
   panel.hidden = true;
 }
 

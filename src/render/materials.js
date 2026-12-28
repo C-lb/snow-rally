@@ -17,6 +17,7 @@ import {
   normalView, normalWorldGeometry, positionGeometry, positionView, positionViewDirection, positionWorld, reference,
   sin, smoothstep, step, texture, uint, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
+import { shadowEdge } from './softShadow.js';
 import { hashCell, hashPair } from './tslNoise.js';
 import { TILE } from './textures.js';
 
@@ -136,9 +137,9 @@ export function facing(tile, { axes = 1, tall = 1, p = positionWorld, normal = n
 // glintNode, the brightness of ice facets that catch the sun.
 //
 // Light inside the snow can enter where the surface itself is in its own shade.
-// With scatterReachNode set, scattering and wrap read the shadow 1.2m towards the sun
-// where it is 1, and just behind the surface where it is 0. The rest of the lighting
-// always uses the shadow at the surface.
+// With scatterReachNode set, scattering and wrap read the shadow 3m towards the sun
+// where it is 1, and at the surface where it is 0. The rest of the lighting always
+// uses the shadow at the surface.
 class SnowMaterial extends MeshSSSNodeMaterial {
   static get type() { return 'SnowMaterial'; }
 
@@ -186,31 +187,20 @@ function scattering(material, lightDirection) {
   return through.add(material.thicknessAmbientNode).mul(material.thicknessColorNode).mul(material.thicknessAttenuationNode);
 }
 
-// The light that gets inside the snow. It reads the map that the light's own shadow
-// has already drawn, a single filtered tap at each place.
-//
-// Neither tap is at the surface, where a slope facing away from the sun would shade
-// itself in bands. Shadow maps hold the faces turned away from the light, so moving
-// back from the sun leaves a sunlit slope lit. That tap stays level, so as not to
-// sink into the ground.
-const REACH = 1.2, BEHIND = 0.3; // metres
+// The light that gets inside the snow: where `reach` is 1 it is read further on, from
+// the map that the light's own shadow has already drawn, in a single filtered tap.
+const REACH = 3; // metres, enough to come out on the sunny side of a bank
 function innerLight(lightNode, lightColor, reach) {
   const { light, shadowNode, baseColorNode } = lightNode;
   if (!shadowNode || !baseColorNode || lightColor === baseColorNode) return lightColor; // no shadow here
   return Fn(() => {
     const { shadow, shadowMap } = shadowNode;
     if (!shadowMap) return lightColor;
-    const towards = cameraWorldMatrix.mul(vec4(lightTargetDirection(light), 0)).xyz.toVar();
-    const bias = reference('bias', 'float', shadow);
-    const lit = shift => {
-      const at = lightShadowMatrix(light).mul(vec4(positionWorld.add(shift), 1)).toVar();
-      const spot = vec3(at.x, at.y.oneMinus(), at.z.add(bias)).toVar();
-      const off = spot.xy.sub(0.5).abs().toVar();
-      return max(off.x, off.y).greaterThan(0.5).or(spot.z.greaterThan(1))
-        .select(1, texture(shadowMap.depthTexture, spot.xy).compare(spot.z));
-    };
-    const inside = mix(lit(towards.mul(vec3(-BEHIND, 0, -BEHIND))), lit(towards.mul(REACH)), reach);
-    return baseColorNode.mul(mix(1, inside, reference('intensity', 'float', shadow)));
+    const towards = cameraWorldMatrix.mul(vec4(lightTargetDirection(light), 0)).xyz;
+    const at = lightShadowMatrix(light).mul(vec4(positionWorld.add(towards.mul(REACH)), 1)).toVar();
+    const spot = vec3(at.x, at.y.oneMinus(), at.z.add(reference('bias', 'float', shadow))).toVar();
+    const lit = mix(texture(shadowMap.depthTexture, spot.xy).compare(spot.z), 1, shadowEdge(spot.xy));
+    return mix(lightColor, baseColorNode.mul(mix(1, lit, reference('intensity', 'float', shadow))), reach);
   })();
 }
 
@@ -558,12 +548,16 @@ export function createMaterials(textures, sun) {
   const crest = attribute('crest', 'float');
   const thickness = mix(0.5, loose.height, flag.noise);
 
+  // Ground is a sheet, so both its sides have to be in the shadow map. With only the
+  // far side, a bank's foot casts its shadow from the foot itself and light gets by.
+  const sheet = material => Object.assign(material, { shadowSide: DoubleSide });
+
   return {
-    ground: setSnow(named('ground'), loose, sun),
+    ground: sheet(setSnow(named('ground'), loose, sun)),
     road: createRoad(textures, sun),
     // `crest` is 1 along the top of a bank and 0 at its edges.
-    bank: setGlow(setSnow(named('bank'), loose, sun), sun,
-      crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)),
+    bank: sheet(setGlow(setSnow(named('bank'), loose, sun), sun,
+      crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest))),
     snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun), sun, float(0.5)),
     ice: createIce(textures, sun),
 
@@ -571,10 +565,10 @@ export function createMaterials(textures, sun) {
     bark: createStructure(textures, 'bark'),
     stone: createStructure(textures, 'stone'),
     roofing: createStructure(textures, 'roofing'),
-    paintedMetal: createStructure(textures, 'paintedMetal', { tint: 0xb3271e }),
+    paintedMetal: createStructure(textures, 'paintedMetal', { tint: 0x8f1d16 }),
     foliage: createFoliage(textures),
 
-    carPaint: createCarPaint(textures, 'paint', 0xd63c12),
+    carPaint: createCarPaint(textures, 'paint', 0x7e1206),
     carAccent: createCarPaint(textures, 'accent', 0x14213a),
     glass: createGlass(),
     trim: createCarPart(textures, { name: 'trim', color: 0x17191c, roughness: 0.72 }, 0.28, 0.5),

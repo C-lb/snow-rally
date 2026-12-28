@@ -1,10 +1,13 @@
-// The ?lab page: every material on a sphere and a plane, a backlit bank, turned
-// instances with snow on them, and the car. Drag to look around; keys 1 to 5 switch
-// noise, normal, roughness, ao and sss. ?lab&shadows gives the sun a shadow.
+// The ?lab page: every material on a sphere and a plane, backlit banks, turned
+// instances with snow on them, the car, and a pole and trees for their shadows. Drag
+// to look around; keys 1 to 5 switch noise, normal, roughness, ao and sss, and key 6
+// switches between soft and crisp shadows.
 
 import {
   BoxGeometry,
   BufferAttribute,
+  ConeGeometry,
+  CylinderGeometry,
   Group,
   InstancedMesh,
   Matrix4,
@@ -19,8 +22,9 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { smooth } from '../game/terrain.js';
 import { buildCar } from './carModel.js';
-import { addPlaceholderLight } from './light.js';
 import { createMaterials, materialFlags } from './materials.js';
+import { createSky } from './sky.js';
+import { applySoftShadow, followShadow } from './softShadow.js';
 import { TILE } from './textures.js';
 
 const FROM_ABOVE = ['ground', 'road', 'bank', 'snowCap', 'ice'];
@@ -68,10 +72,12 @@ function bankGeometry(length) {
   return geometry;
 }
 
-export function createLab(renderer, textures) {
+export async function createLab(renderer, textures) {
   const scene = new Scene();
-  const { light, sun } = addPlaceholderLight(renderer, scene);
-  const materials = createMaterials(textures, sun);
+  const sky = await createSky(renderer, scene);
+  renderer.shadowMap.enabled = true;
+  applySoftShadow(sky.sun, { taps: 16 });
+  const materials = createMaterials(textures, sky.uniforms);
   const camera = new PerspectiveCamera(45, 1, 0.1, 500);
   const controls = new OrbitControls(camera, renderer.domElement);
   const views = {};
@@ -84,7 +90,7 @@ export function createLab(renderer, textures) {
     return mesh;
   };
 
-  add(flat(140, 140), materials.ground, 0, -0.02, 0);
+  add(flat(400, 400), materials.ground, 0, -0.02, 0);
 
   const ball = withRoadside(scaleUv(new SphereGeometry(0.8, 64, 40), 5, 2.5));
   [...FROM_ABOVE, ...BUILT, ...CAR].forEach((name, i) => {
@@ -113,7 +119,7 @@ export function createLab(renderer, textures) {
   }
 
   // The bank lies across the sun's direction, so its near side is in shade.
-  const towards = new Vector3().copy(sun.direction.value).setY(0).normalize();
+  const towards = new Vector3().copy(sky.sunDirection).setY(0).normalize();
   const bank = new Group();
   bank.position.set(0, -0.02, 22); // level with the ground, or light gets in under its edge
   bank.rotation.y = Math.atan2(towards.x, towards.z);
@@ -149,16 +155,32 @@ export function createLab(renderer, textures) {
   views['car side'] = { from: [13, 1.1, 15], to: [18, 0.6, 14] };
   views['car front'] = { from: [16.4, 1.3, 19], to: [18.4, 0.6, 14] };
 
-  if (new URLSearchParams(location.search).has('shadows')) {
-    renderer.shadowMap.enabled = true;
-    light.castShadow = true;
-    light.position.copy(sun.direction.value).multiplyScalar(60).add(bank.position);
-    light.target.position.copy(bank.position);
-    light.shadow.mapSize.set(2048, 2048);
-    Object.assign(light.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 120 });
-    light.shadow.bias = -0.0005;
-    light.shadow.normalBias = 0.06; // less leaves a lit line along the foot of the bank
+  // A 6m pole, whose shadow is 38m long, and a row of trees that shade a bank.
+  const pole = [20, 0, 60];
+  add(new CylinderGeometry(0.07, 0.07, 6.2, 16), materials.trim, pole[0], 2.9, pole[2]);
+  const downSun = (at, distance, across, up) => [
+    at[0] - towards.x * distance + towards.z * across, up, at[2] - towards.z * distance - towards.x * across];
+  views.pole = { from: downSun(pole, -3, 6, 5), to: downSun(pole, 13, -1, 0) };
+  views['pole base'] = { from: downSun(pole, 1.5, 2.2, 1.3), to: downSun(pole, 1.2, 0, 0) };
+  views['pole tip'] = { from: downSun(pole, 14, 4, 2.5), to: downSun(pole, 24, 0, 0) };
+  const wood = [-10, 0, 100];
+  for (let i = 0; i < 7; i++) {
+    const [x, , z] = downSun(wood, (i * 7) % 5, (i - 3) * 3.4, 0);
+    const height = 8 + (i * 5) % 7;
+    add(scaleUv(new CylinderGeometry(0.16, 0.22, height, 10), 1, height), materials.bark, x, height / 2, z);
+    for (let k = 0; k < 3; k++) {
+      add(new ConeGeometry(2.1 - k * 0.55, height * 0.4, 14), materials.foliage, x, height * (0.35 + k * 0.23), z);
+    }
   }
+  const shady = new Group();
+  shady.position.set(...downSun(wood, 14, 0, -0.02));
+  shady.rotation.y = bank.rotation.y;
+  add(bankGeometry(60), materials.bank, 0, 0, 0, shady);
+  scene.add(shady);
+  views.wood = { from: downSun(wood, 55, 16, 5), to: downSun(wood, 14, 0, 2) };
+  views['shaded bank'] = { from: downSun(wood, 21, 3, 1.8), to: downSun(wood, 13, 0, 0.4) };
+  views['sky sunward'] = { from: [0, 2, 40], to: [towards.x * 9, 4, 40 + towards.z * 9] };
+  views['sky away'] = { from: [0, 2, 40], to: [-towards.x * 9, 4, 40 - towards.z * 9] };
 
   const view = name => {
     camera.position.set(...views[name].from);
@@ -167,10 +189,17 @@ export function createLab(renderer, textures) {
   };
   view('all');
 
+  let soft = true;
   addEventListener('keydown', event => {
+    if (event.key === '6') applySoftShadow(sky.sun, { soft: soft = !soft });
     const chosen = Object.values(materialFlags)[Number(event.key) - 1];
     if (chosen) chosen.value = 1 - chosen.value;
   });
 
-  return { scene, camera, light, materials, flags: materialFlags, views: Object.keys(views), view };
+  return {
+    scene, camera, sky, materials, flags: materialFlags, views: Object.keys(views), view,
+    softShadow: options => applySoftShadow(sky.sun, options),
+    // Call before each render.
+    update: () => followShadow(sky.sun, controls.target),
+  };
 }
