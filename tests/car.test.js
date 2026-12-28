@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { BODY, createCar, interpolateState } from '../src/game/car.js';
 import { createColliders } from '../src/game/colliders.js';
 import { makeRng } from '../src/game/rng.js';
+import { easeSteering } from '../src/input.js';
 import { createStage } from '../src/game/stage.js';
 import { createTerrain } from '../src/game/terrain.js';
 import { createDriver } from './driver.js';
@@ -64,26 +65,67 @@ describe('on flat ground', () => {
     expect(distance('ice') / distance('snow')).toBeGreaterThan(1.8);
   });
 
+  // A keyboard: control(state) picks keys, and steering eases as it does in play.
+  const keyboard = control => {
+    let steer = 0;
+    return (state, t) => {
+      const keys = control(state, t);
+      steer = easeSteering(steer, keys.steer ?? 0);
+      return input({ ...keys, steer });
+    };
+  };
+  // Slides with the handbrake until slip passes 0.5 rad. Returns how long it took.
+  const startSlide = (car, steer) => {
+    let time = 0;
+    const keys = keyboard(() => ({ handbrake: 1, steer }));
+    while (Math.abs(car.state.slip) <= 0.5 && time < 3) {
+      car.step(keys(car.state), DT);
+      time += DT;
+    }
+    expect(Math.abs(car.state.slip)).toBeGreaterThan(0.5);
+    return time;
+  };
+  // Steers against the slide at the given throttle. Returns when slip was last over 0.15.
+  const catchSlide = (car, throttle) => {
+    let caught = 0;
+    run(car, 4, keyboard(s => ({ throttle, steer: Math.abs(s.slip) > 0.12 ? -Math.sign(s.slip) : 0 })), (s, t) => {
+      if (Math.abs(s.slip) >= 0.15) caught = t;
+    });
+    return caught;
+  };
+
   test.each([['left', -1], ['right', 1]])('handbrake turns %s and a keyboard can catch it', (_, steer) => {
     const car = make();
     launch(car, 20);
-    let held = 0;
-    while (Math.abs(car.state.slip) <= 0.5 && held < 3) {
-      car.step(input({ handbrake: 1, steer }), DT);
-      held += DT;
-    }
-    expect(Math.abs(car.state.slip)).toBeGreaterThan(0.5);
+    expect(startSlide(car, steer)).toBeLessThan(1.05); // 1.2s if the rear kept its grip
     expect(Math.sign(car.state.heading)).toBe(-steer);
-    expect(held).toBeLessThan(1); // 1.15s if the rear kept its grip
+    expect(catchSlide(car, 0.5)).toBeLessThan(2.5);
+  });
 
-    // Full opposite lock until straight, as keys allow.
-    let caught = null;
-    run(car, 4, s => input({ throttle: 0.5, steer: Math.abs(s.slip) > 0.12 ? -Math.sign(s.slip) : 0 }), (s, t) => {
-      if (Math.abs(s.slip) >= 0.15) caught = null;
-      else caught ??= t;
+  test.each(['snow', 'ice'].flatMap(surface => [14, 18, 24].flatMap(speed =>
+    [-1, 1].map(steer => ({ surface, speed, steer })))),
+  )('on $surface at $speed m/s a slide holds on throttle and taps of steer $steer, then lets go', ({ surface, speed, steer }) => {
+    const car = make(stub(surface));
+    launch(car, speed);
+    startSlide(car, steer);
+    const side = Math.sign(car.state.slip);
+    let least = Infinity, most = 0;
+    // Negative slip goes with a left turn, which is negative steer.
+    run(car, 2.5, keyboard(s => ({ throttle: 1, steer: side * s.slip < 0.4 ? steer : 0 })), s => {
+      least = Math.min(least, side * s.slip);
+      most = Math.max(most, Math.abs(s.slip));
     });
-    expect(caught).not.toBeNull();
-    expect(caught).toBeLessThan(2.5);
+    expect(least).toBeGreaterThan(0.25);
+    expect(most).toBeLessThan(1.2);
+    expect(catchSlide(car, 0)).toBeLessThan(2.5);
+  });
+
+  test.each(['snow', 'ice'])('on %s a slide ends by itself once the steering is let go, even on full throttle', surface => {
+    const car = make(stub(surface));
+    launch(car, 18);
+    startSlide(car, -1);
+    run(car, 3, keyboard(() => ({ throttle: 1 })));
+    expect(Math.abs(car.state.slip)).toBeLessThan(0.15);
   });
 
   test('a slide recovers with the steering simply released', () => {
@@ -122,6 +164,17 @@ describe('on flat ground', () => {
     expect(car.state.speed).toBeLessThan(9);
     run(car, 1, input({ brake: 1, steer: 1 }));
     expect(car.state.heading).toBeGreaterThan(0.05);
+  });
+
+  test('braking while rolling backwards stops the car before reversing', () => {
+    const car = make();
+    launch(car, -10);
+    let slowest = Infinity;
+    run(car, 2.5, input({ brake: 1 }), s => { slowest = Math.min(slowest, s.speed); });
+    expect(slowest).toBeLessThan(0.5);
+    // Reverse itself still takes the car up to speed afterwards.
+    run(car, 4, input({ brake: 1 }));
+    expect(car.state.vz).toBeLessThan(-5);
   });
 
   test('cornering leans outwards, braking dips the nose', () => {
@@ -211,11 +264,11 @@ describe('collisions', () => {
 
 describe('over shaped ground', () => {
   test('sits level with a slope: nose up going uphill', () => {
-    const car = make(stub('snow', (x, z) => 0.1 * z + 0.05 * x));
+    const car = make(stub('snow', (x, z) => 0.1 * z + 0.2 * x));
     run(car, 3, input({ brake: 0 }));
-    expect(car.state.pitch).toBeCloseTo(Math.atan(0.1), 1);
-    expect(car.state.roll).toBeCloseTo(Math.atan(0.05), 1);
-    expect(car.state.y).toBeCloseTo(0.1 * car.state.z + 0.05 * car.state.x, 1);
+    expect(Math.abs(car.state.pitch - Math.atan(0.1))).toBeLessThan(0.01);
+    expect(Math.abs(car.state.roll - Math.atan(0.2))).toBeLessThan(0.01);
+    expect(car.state.y).toBeCloseTo(0.1 * car.state.z + 0.2 * car.state.x, 1);
   });
 
   test('stays parked on a hill', () => {

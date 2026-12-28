@@ -21,12 +21,21 @@ const LETTERS = { r: 'recover', c: 'camera', m: 'mute', h: 'hideUi' };
 const PAD = { handbrake: 0, brake: 6, throttle: 7 };
 const PAD_ACTIONS = { 2: 'camera', 3: 'recover', 8: 'restart', 9: 'pause' };
 const DEADZONE = 0.12;
+const TRIGGER_DEADZONE = 0.05;
 
 // Full lock per second while a steering key is held, and faster back to centre.
 const STEER_IN = 4.5;
 const STEER_OUT = 6.5;
 
+// Keyboard steering one fixed step on, as the held keys ask for target -1, 0 or 1.
+export function easeSteering(current, target) {
+  const rate = target === 0 || target * current < 0 ? STEER_OUT : STEER_IN;
+  return current + Math.max(-rate * STEP, Math.min(rate * STEP, target - current));
+}
+
 const typing = target => Boolean(target?.closest?.('input, textarea, select, [contenteditable]'));
+// A control's reading with its resting wobble removed, still reaching 1.
+const past = (value, deadzone) => Math.max(0, Math.min(1, (value - deadzone) / (1 - deadzone)));
 const pressable = target => Boolean(target?.closest?.('button, a[href]'));
 
 export function createInput() {
@@ -82,11 +91,11 @@ export function createInput() {
         fire(action);
       }
     }
-    const x = pad.axes[0], size = Math.abs(x);
+    const x = pad.axes[0];
     return {
-      throttle: pad.buttons[PAD.throttle].value,
-      brake: pad.buttons[PAD.brake].value,
-      steer: size < DEADZONE ? 0 : Math.sign(x) * Math.min(1, (size - DEADZONE) / (1 - DEADZONE)),
+      throttle: past(pad.buttons[PAD.throttle].value, TRIGGER_DEADZONE),
+      brake: past(pad.buttons[PAD.brake].value, TRIGGER_DEADZONE),
+      steer: Math.sign(x) * past(Math.abs(x), DEADZONE),
       handbrake: pad.buttons[PAD.handbrake].pressed ? 1 : 0,
     };
   }
@@ -99,9 +108,7 @@ export function createInput() {
       for (const code of held) if (DRIVE[code] === name) return 1;
       return 0;
     };
-    const target = down('right') - down('left');
-    const easing = target === 0 || target * keySteer < 0 ? STEER_OUT : STEER_IN;
-    keySteer += Math.max(-easing * STEP, Math.min(easing * STEP, target - keySteer));
+    keySteer = easeSteering(keySteer, down('right') - down('left'));
 
     const pad = readPad();
     return {

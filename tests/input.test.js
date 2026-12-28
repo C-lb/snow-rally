@@ -73,9 +73,17 @@ describe('keyboard', () => {
 describe('gamepad', () => {
   test('reads triggers and stick, ignoring a stick at rest', () => {
     pads = [null, pad({ axes: [0.05, 0], on: { 7: 0.6 } })];
-    expect(input.read()).toEqual({ throttle: 0.6, brake: 0, steer: 0, handbrake: 0 });
+    expect(input.read()).toEqual({ throttle: expect.closeTo(0.58, 2), brake: 0, steer: 0, handbrake: 0 });
     pads = [pad({ axes: [1, 0], on: { 6: 0.4, 0: 1 } })];
-    expect(input.read()).toEqual({ throttle: 0, brake: 0.4, steer: 1, handbrake: 1 });
+    expect(input.read()).toEqual({ throttle: 0, brake: expect.closeTo(0.37, 2), steer: 1, handbrake: 1 });
+  });
+
+  test('ignores triggers that rest slightly pressed, and still reaches full', () => {
+    pads = [pad({ on: { 6: 0.01, 7: 0.04 } })];
+    expect(input.read()).toEqual({ throttle: 0, brake: 0, steer: 0, handbrake: 0 });
+    pads = [pad({ on: { 6: 0.06, 7: 1 } })];
+    expect(input.read().brake).toBeLessThan(0.05);
+    expect(input.read().throttle).toBe(1);
   });
 
   test('buttons act once per press', () => {

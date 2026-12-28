@@ -40,13 +40,26 @@ const COUNTER_STEER = 0.9; // how far the wheels turn into a slide by themselves
 const COUNTER_LIMIT = 0.4;
 const YAW_DAMPING = 1.2; // per second
 const YAW_LIMIT = 3.5;
-// Two more helping hands, both off under the handbrake. Past SLIDE_EASY the car
-// is pulled back towards its direction of travel, so holding the throttle and the
-// steering gives a long slide and not a spin. And as a slide straightens the swing
-// is damped, so it doesn't snap into another one the other way.
+// More helping hands, all off under the handbrake. Past SLIDE_EASY the car is
+// pulled back towards its direction of travel, so an unplanned slide doesn't turn
+// into a spin, and as a slide straightens the swing is damped, so it doesn't snap
+// into another one the other way.
 const SLIDE_EASY = 0.3; // radians
 const SLIDE_PULL = 5; // rad/s² per radian beyond that
 const SWING_DAMPING = 1.2; // per second
+// On their own those straighten every slide within a second or so. A slide begun
+// with the handbrake, or steered into past DRIFT_START, therefore counts as meant:
+// while the throttle is down they give way to a pull towards DRIFT_ANGLE. Taps of
+// steering into the slide keep it going, letting go ends it in about two seconds,
+// and lifting off or steering against it brings back the full help at once. Below
+// DRIFT_END it is over.
+const DRIFT_START = 0.5; // radians
+const DRIFT_END = 0.15;
+const DRIFT_ANGLE = 0.55;
+const DRIFT_PULL = 12; // rad/s² per radian from that angle
+const DRIFT_COAST = 0.9; // share of the hold left just after letting go of the steering
+const DRIFT_FADE = 0.7; // and how fast the rest goes, per second
+const DRIFT_SWING = 5; // swing damping meanwhile, per second
 
 // Suspension. Heave, pitch and roll are sprung separately from the road.
 const SPRING = 70;
@@ -126,6 +139,8 @@ export function createCar(terrain, colliders) {
   const ground = new Float64Array(4); // height under each wheel, last step
   const load = new Float64Array(4);
   let vy = 0, pitchRate = 0, rollRate = 0;
+  let reversing = false;
+  let drift = 0; // 0 to 1: how far the slide in progress counts as meant
 
   // Stands the car, stopped, at a position.
   function place(x, z, heading) {
@@ -141,7 +156,8 @@ export function createCar(terrain, colliders) {
       pitch: clamp(Math.atan((fl + fr - rl - rr) / 2 / (AXLE.front + AXLE.rear)), -MAX_LEAN, MAX_LEAN),
       roll: clamp(Math.atan((fl + rl - fr - rr) / 4 / TRACK_HALF), -MAX_LEAN, MAX_LEAN),
     });
-    vy = pitchRate = rollRate = 0;
+    vy = pitchRate = rollRate = drift = 0;
+    reversing = false;
     for (const wheel of state.wheels) Object.assign(wheel, { slip: 0, contact: true, steer: 0, spin: 0 });
     placeWheels();
   }
@@ -191,11 +207,19 @@ export function createCar(terrain, colliders) {
     // into any slide, which is what lets a keyboard hold one.
     const lock = Math.max(LOCK_MIN, LOCK / (1 + (speed / LOCK_FADE) ** 2));
     const slide = u > 2 ? Math.atan2(w, u) : 0;
-    const counter = clamp(COUNTER_STEER * slide, -COUNTER_LIMIT, COUNTER_LIMIT) * (1 - 0.8 * handbrake);
+    const into = steer * Math.sign(slide); // positive when steering into the slide
+    const meant = handbrake > 0 || (into > 0 && (drift > 0 || Math.abs(slide) > DRIFT_START));
+    const over = Math.abs(slide) < DRIFT_END;
+    drift = clamp(drift + (over ? -6 : meant ? 8 : -DRIFT_FADE) * dt, 0, 1);
+    const holding = drift * (1 - handbrake) * throttle
+      * smooth((Math.abs(slide) - DRIFT_END) / 0.1) * clamp(DRIFT_COAST + into, 0, 1);
+    const counter = clamp(COUNTER_STEER * slide, -COUNTER_LIMIT, COUNTER_LIMIT)
+      * (1 - 0.8 * handbrake) * (1 - holding);
     const delta = clamp(-steer * lock + counter * smooth((speed - 3) / 5), -LOCK, LOCK);
 
-    // Along the car. Below walking pace the brake becomes reverse.
-    const reversing = brake > 0 && throttle === 0 && u < 0.3 && speed < REVERSE_SPEED + 1;
+    // Along the car. Once it has all but stopped the brake becomes reverse, and
+    // stays so until released. Rolling backwards for any other reason, it brakes.
+    reversing = brake > 0 && throttle === 0 && u < 0.3 && (reversing || speed < 0.5);
     let demand = throttle * Math.min(PEAK_DRIVE, POWER / Math.max(Math.abs(u), 1));
     if (reversing) demand = u > -REVERSE_SPEED ? -brake * REVERSE_DRIVE : 0;
     const braking = reversing ? 0 : brake;
@@ -218,8 +242,9 @@ export function createCar(terrain, colliders) {
     const fyRear = sideways(rear, fxRear, slipRear) * lerp(1, HANDBRAKE_GRIP, handbrake);
 
     const beyond = Math.sign(slide) * Math.max(0, Math.abs(slide) - SLIDE_EASY);
-    const swing = r * slide > 0 ? SWING_DAMPING * r : 0;
-    const assist = (1 - handbrake) * (SLIDE_PULL * beyond - swing);
+    const pullIn = lerp(SLIDE_PULL * beyond, DRIFT_PULL * (slide - Math.sign(slide) * DRIFT_ANGLE), holding);
+    const swing = r * slide > 0 ? lerp(SWING_DAMPING, DRIFT_SWING, holding) * r : 0;
+    const assist = (1 - handbrake) * (pullIn - swing);
 
     const dynamic = {
       along: fxFront * Math.cos(delta) - fyFront * Math.sin(delta) + fxRear,
@@ -271,7 +296,7 @@ export function createCar(terrain, colliders) {
     suspend(parked ? 0 : ax, parked ? 0 : ay, dt);
     placeWheels();
 
-    updateReadings(dt, { delta, demand, throttle, handbrake, axles, slipFront, slipRear, reversing });
+    updateReadings(dt, { delta, demand, throttle, handbrake, axles, slipFront, slipRear });
   }
 
   // Ground that rises like a wall, such as the side of the gully, acts as one.
@@ -369,7 +394,7 @@ export function createCar(terrain, colliders) {
   }
 
   // Everything other code only reads: slip, wheels, engine.
-  function updateReadings(dt, { delta, demand, throttle, handbrake, axles, slipFront, slipRear, reversing }) {
+  function updateReadings(dt, { delta, demand, throttle, handbrake, axles, slipFront, slipRear }) {
     const sin = Math.sin(state.heading), cos = Math.cos(state.heading);
     const u = state.vx * sin + state.vz * cos, w = state.vx * cos - state.vz * sin;
     state.speed = Math.hypot(u, w);
