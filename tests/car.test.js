@@ -74,7 +74,7 @@ describe('on flat ground', () => {
     }
     expect(Math.abs(car.state.slip)).toBeGreaterThan(0.5);
     expect(Math.sign(car.state.heading)).toBe(-steer);
-    expect(held).toBeLessThan(1.8);
+    expect(held).toBeLessThan(1); // 1.15s if the rear kept its grip
 
     // Full opposite lock until straight, as keys allow.
     let caught = null;
@@ -216,6 +216,12 @@ describe('over shaped ground', () => {
     expect(car.state.pitch).toBeCloseTo(Math.atan(0.1), 1);
     expect(car.state.roll).toBeCloseTo(Math.atan(0.05), 1);
     expect(car.state.y).toBeCloseTo(0.1 * car.state.z + 0.05 * car.state.x, 1);
+  });
+
+  test('stays parked on a hill', () => {
+    const car = make(stub('snow', (x, z) => 0.1 * z));
+    run(car, 10, NONE);
+    expect(Math.abs(car.state.z)).toBeLessThan(0.01);
   });
 
   test('leaves the ground over a sharp crest and lands again', () => {
