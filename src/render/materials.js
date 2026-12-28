@@ -13,6 +13,7 @@ import {
   DataTexture,
   DoubleSide,
   EqualDepth,
+  LessEqualDepth,
   LinearFilter,
   LinearMipmapLinearFilter,
   Vector2,
@@ -792,6 +793,14 @@ function createTree(textures, sun, air, light, fade = null) {
 // what it left in front is shaded, once. Without that pass these don't show at all.
 const cutOut = (material, cutNode) => Object.assign(material, { cutNode, depthFunc: EqualDepth, depthWrite: false });
 
+// Lets them cut themselves, for a scene that is drawn without post.js. Call it before
+// anything is drawn.
+export function drawWithoutPrePass(materials) {
+  for (const material of Object.values(materials)) {
+    if (material?.cutNode) Object.assign(material, { maskNode: material.cutNode, depthFunc: LessEqualDepth, depthWrite: true });
+  }
+}
+
 // Solids cast shadows from their far sides, and nothing within 5cm behind a caster
 // counts as shaded, which would leave a lit gap along the foot of a wall. This moves
 // casters that much nearer the sun, and no further, or thin things would shade their
@@ -875,8 +884,9 @@ function createCarPaint(textures, name, tint) {
   const dirt = carDirt(textures, 0.42, 0.4);
   material.colorNode = mix(materialColor.rgb, SPRAYED, dirt);
   material.roughnessNode = roughnessOf(mix(0.38, 0.9, dirt));
-  material.metalnessNode = dirt.oneMinus().mul(0.25);
-  material.clearcoatNode = dirt.oneMinus();
+  // Half a coat of lacquer and no metal: more of either mirrors enough blue sky to turn
+  // the red to maroon in the shade.
+  material.clearcoatNode = dirt.oneMinus().mul(0.5);
   material.clearcoatRoughnessNode = roughnessOf(mix(0.05, 0.5, dirt));
   return material;
 }
@@ -974,14 +984,14 @@ export function createMaterials(textures, sun) {
     post: Object.assign(createStructure(textures, 'timber'), { name: 'post', positionNode: swaying(air, null, { shrink: true }) }),
     air, groundLight: light,
 
-    carPaint: createCarPaint(textures, 'paint', 0x7e1206),
+    carPaint: createCarPaint(textures, 'paint', 0xa81408),
     carAccent: createCarPaint(textures, 'accent', 0x14213a),
     glass: createGlass(),
     trim: createCarPart(textures, { name: 'trim', color: 0x17191c, roughness: 0.72 }, 0.28, 0.5),
     rim: createCarPart(textures, { name: 'rim', color: 0xe6e2d6, roughness: 0.4, metalness: 0.3 }, -0.12),
     tyre: createTyre(textures),
     lights: createLamp({ name: 'lights', color: 0xfff4dc, emissive: 0xffe9c0, emissiveIntensity: 1.2 }, 0.2),
-    tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff1a10, emissiveIntensity: 0.5 }, 0.3),
+    tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff200e, emissiveIntensity: 1.4 }, 0.3),
     ghost: createGhost(),
   };
   for (const name of ['stone', 'timber', 'cladding', 'rock', 'pole', 'post']) throwFromBehind(made[name], sun);

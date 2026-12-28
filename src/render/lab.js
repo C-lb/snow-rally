@@ -21,7 +21,7 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { smooth } from '../game/terrain.js';
 import { buildCar } from './carModel.js';
-import { createMaterials, materialFlags } from './materials.js';
+import { createMaterials, drawWithoutPrePass, materialFlags } from './materials.js';
 import { createSky } from './sky.js';
 import { buildScatter } from './scatter.js';
 import { applySoftShadow, followShadow } from './softShadow.js';
@@ -80,6 +80,7 @@ export async function createLab(renderer, textures) {
   renderer.shadowMap.enabled = true;
   applySoftShadow(sky.sun, { taps: 16 });
   const materials = createMaterials(textures, sky.uniforms);
+  drawWithoutPrePass(materials);
   const camera = new PerspectiveCamera(45, 1, 0.1, 500);
   const controls = new OrbitControls(camera, renderer.domElement);
   const views = {};

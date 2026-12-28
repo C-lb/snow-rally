@@ -6,7 +6,7 @@
 // throws light on towards the viewer, so shafts stand out against the sun and are all
 // but gone with it behind.
 
-import { HalfFloatType, NearestFilter } from 'three/webgpu';
+import { HalfFloatType, NearestFilter, RGFormat } from 'three/webgpu';
 import {
   Fn, Loop, context, exp, float, fract, getViewPosition, int, interleavedGradientNoise, lightShadowMatrix,
   max, min, screenCoordinate, smoothstep, texture, uniform, uv, vec2, vec4,
@@ -16,9 +16,9 @@ import { shadowEdge } from './softShadow.js';
 
 const REACH = 88; // metres; the shadow map goes no further to the sides
 const HALF = 34; // metres over which the light falls to a third
-const DENSITY = 0.00042;
+const DENSITY = 0.00026;
 const CONTRAST = 3;
-const FORWARD = 0.5; // how strongly haze throws light onwards
+const FORWARD = 0.42; // how strongly haze throws light onwards
 
 // `depth` is a depth texture's node, and `turn` a uniform that varies the grain by frame.
 class ShaftsNode extends GodraysNode {
@@ -28,7 +28,7 @@ class ShaftsNode extends GodraysNode {
     super(depth, camera, sun);
     this.turn = turn;
     const { texture: target } = this._godraysRenderTarget;
-    Object.assign(target, { type: HalfFloatType, minFilter: NearestFilter, magFilter: NearestFilter });
+    Object.assign(target, { type: HalfFloatType, format: RGFormat, minFilter: NearestFilter, magFilter: NearestFilter });
   }
 
   // Leaves how much light there is in x, and how far off the surface behind it is in y.

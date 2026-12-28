@@ -29,12 +29,12 @@ import { gradeCube } from './grade.js';
 import { shafts, spreadShafts } from './shafts.js';
 import { applySoftShadow } from './softShadow.js';
 
-const OCCLUSION = { radius: 1.1, thickness: 1.2, scale: 1.35 }; // metres, metres, and a power
+const OCCLUSION = { radius: 2.8, thickness: 2.5, scale: 2.1 }; // metres, metres, and a power
 const SHUTTER = 1 / 90; // seconds
 const LONGEST = 0.035; // of the picture's width, for a blur
 // Light above `threshold` glows, and above `most` no more than that, or the sun on the car's
 // roof would hide the rest of the car.
-const BLOOM = { strength: 0.22, radius: 0.55, threshold: 3, most: 14 };
+const BLOOM = { strength: 0.17, radius: 0.55, threshold: 3, most: 14 };
 const VIGNETTE = 0.2; // how much darker the corners are
 const CUBE = 32;
 const DEPTHWAYS = 4; // metres a frame, towards and away together, that the pre-pass can tell
@@ -125,6 +125,7 @@ class ScenePass extends PassNode {
     super(PassNode.COLOR, scene, camera, { type: HalfFloatType, autoClearDepth: false });
     this.prePass = prePass;
     this.needs = []; // nodes to be ready before the scene is drawn
+    this.width = this.height = 0;
     this.contextNode = builtinAOContext(occlusion, context({ invariant: true }));
   }
 
@@ -137,8 +138,16 @@ class ScenePass extends PassNode {
 
   updateBefore(frame) {
     const { renderer } = frame, { renderTarget } = this, { width, height, depthTexture } = this.prePass.renderTarget;
-    this.setSize(width, height);
-    renderer.initRenderTarget(renderTarget);
+    if (width !== this.width || height !== this.height) {
+      Object.assign(this, { width, height });
+      this.setSize(width, height);
+      // three clears the depth of a target that is new, or new again after a change of
+      // size, just before it first draws there. That would wipe the copy, so have it done now.
+      const current = renderer.getRenderTarget();
+      renderer.setRenderTarget(renderTarget);
+      renderer.clearDepth();
+      renderer.setRenderTarget(current);
+    }
     renderer.copyTextureToTexture(depthTexture, renderTarget.depthTexture);
     super.updateBefore(frame);
   }

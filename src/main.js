@@ -394,12 +394,18 @@ async function start() {
     showMessage('Graphics reset', 'The graphics device was reset. Reload to carry on.', 'Reload');
   };
 
-  const textures = await generateTextures(renderer);
-  if (lost) return; // the message is already up
-  stop = new URLSearchParams(location.search).has('lab')
-    ? await startLab(renderer, textures)
-    : await startScene(renderer, textures);
-  panel.hidden = true;
+  try {
+    const textures = await generateTextures(renderer);
+    if (lost) return; // the message is already up
+    stop = new URLSearchParams(location.search).has('lab')
+      ? await startLab(renderer, textures)
+      : await startScene(renderer, textures);
+  } catch (error) {
+    if (!lost) throw error;
+    console.error(error); // it comes of the loss, which has its own message
+  }
+  if (lost) stop();
+  else panel.hidden = true;
 }
 
 start().catch(error => {

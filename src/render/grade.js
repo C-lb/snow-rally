@@ -13,7 +13,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 
 const CONTRAST = 0.55; // 0 for none, 1 for a full S curve
 const SATURATION = 1.22;
-const WARM = [0.03, 0.006, -0.05], COLD = [-0.024, -0.002, 0.034];
+const WARM = [0.026, 0.006, -0.03], COLD = [-0.024, -0.002, 0.034];
 
 export function grade([r, g, b]) {
   // An S curve on brightness alone, so that contrast doesn't change hues. Its middle is

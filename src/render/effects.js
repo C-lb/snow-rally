@@ -91,62 +91,63 @@ export function createEffects(preset = 'medium') {
 const SMALLEST = 0.6, STEP = 0.1;
 const SLOW = 18.5, ON_TIME = 17.3; // ms a frame, either side of 60Hz
 const WINDOW = 2000; // ms of frames that a decision goes by
-const AWAY = 250; // ms: a gap, and not a slow frame
-const PATIENCE = 8000; // ms on time before a bigger picture is tried
+const AWAY = 250; // ms: a gap, unless there was another within the last WINDOW
+const PATIENCE = 8000, MOST_PATIENCE = 60000; // ms on time before a bigger picture is tried
 const TRIAL = 30000; // ms that a bigger picture has to last
 
 // How much of its full size to draw the picture at, 0.6 to 1, each way.
 //
 // Frame times say when a picture is too big, but not when it could be bigger: a screen
 // shows frames at its own beat however soon they are ready. So a bigger one is tried
-// now and then, and each time that fails the next try waits twice as long.
+// now and then, and each time that fails the next try waits twice as long, up to a minute.
 //
 //   scale                the size now
 //   sample(ms, now)      once a frame, with how long it took and the time. Returns scale.
 //   reset()              back to full size, when what is drawn has changed
 export function createResolutionScaler() {
+  const lowest = Math.round((1 - SMALLEST) / STEP);
   let steps = 0; // below full size
   let sum = 0, count = 0;
-  let changed, grown, patience, before, helpless;
+  let changed, patience;
+  let trial; // when a bigger picture was tried, until it has lasted or failed
+  let gap; // when the last gap ended
   const scale = () => 1 - steps * STEP;
   const reset = () => {
     steps = sum = count = 0;
-    changed = null;
+    changed = trial = null;
     patience = PATIENCE;
-    grown = -Infinity; // when a bigger picture was last tried
-    before = 0; // ms a frame at full size
-    helpless = false;
+    gap = -Infinity;
   };
   reset();
 
   function decide(ms, now) {
     changed ??= now;
-    const change = to => {
-      if (to < steps) grown = now;
-      steps = to;
-      changed = now;
-    };
-    if (ms > SLOW && !helpless) {
-      if (now - grown < TRIAL) patience *= 2;
-      if (steps === 0) before = ms;
-      if (scale() - STEP > SMALLEST - 0.01) change(steps + 1);
-      else if (ms > before * 0.9) {
-        // It wasn't the size: the screen is slow, or the browser is saving power.
-        helpless = true;
-        change(0);
+    if (trial !== null && now - trial >= TRIAL) {
+      trial = null;
+      patience = PATIENCE;
+    }
+    if (ms > SLOW) {
+      if (trial !== null) patience = Math.min(patience * 2, MOST_PATIENCE);
+      trial = null;
+      if (steps < lowest) {
+        steps++;
+        changed = now;
       }
-    } else if (ms < ON_TIME && steps > 0 && now - changed >= patience) change(steps - 1);
+    } else if (ms < ON_TIME && steps > 0 && now - changed >= patience) {
+      steps--;
+      changed = trial = now;
+    }
   }
 
   return {
     get scale() { return scale(); },
     sample(ms, now) {
-      if (ms > AWAY) sum = count = 0;
-      else {
-        sum += ms;
-        count++;
-      }
-      if (sum >= WINDOW) {
+      const alone = ms > AWAY && now - ms - gap > WINDOW;
+      if (ms > AWAY) gap = now;
+      if (alone) return scale(); // the tab was away, or something held up one frame
+      sum += ms;
+      count++;
+      if (sum >= WINDOW && count > 2) {
         decide(sum / count, now);
         sum = count = 0;
       }
