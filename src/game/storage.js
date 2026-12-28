@@ -1,0 +1,105 @@
+// Best runs, imported ghosts and settings, kept in localStorage.
+//
+// Storage may be missing, blocked, full or hold rubbish. Nothing here throws for
+// any of that: a save that didn't stick returns false, and what it was given is
+// still here until the page is closed.
+//
+//   const storage = createStorage();
+//   storage.getBest(code)        a ghost or null
+//   storage.saveBest(ghost)      true if it is the new best and was saved
+//   storage.getImport(code)      the imported ghost for a stage, or null
+//   storage.saveImport(ghost)    true if saved; replaces any earlier import
+//   storage.getRival(code)       the ghost settings.rival asks for, or null
+//   storage.settings             {name, quality, muted, rival}; assign to change
+
+import { cleanName, parseGhost } from './ghost.js';
+
+const PREFIX = 'snow-rally:';
+const QUALITY = ['low', 'medium', 'high'];
+const RIVALS = ['best', 'import', 'none'];
+
+// Merely reading the property throws where storage is blocked.
+function browserStorage() {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function createStorage(backend = browserStorage()) {
+  const kept = new Map(); // what could not be written
+
+  function read(key) {
+    if (kept.has(key)) return kept.get(key);
+    try {
+      return backend.getItem(PREFIX + key);
+    } catch {
+      return null;
+    }
+  }
+
+  function write(key, value) {
+    try {
+      backend.setItem(PREFIX + key, value);
+      kept.delete(key);
+      return true;
+    } catch {
+      kept.set(key, value);
+      return false;
+    }
+  }
+
+  function load(key, code) {
+    const result = parseGhost(read(key));
+    return result.ok && result.ghost.code === code ? result.ghost : null;
+  }
+
+  const getBest = code => load(`best:${code}`, code);
+  const getImport = code => load(`import:${code}`, code);
+  const total = ghost => ghost.time + ghost.penalty;
+
+  function saveBest(ghost) {
+    const best = getBest(ghost.code);
+    if (best && total(best) <= total(ghost)) return false;
+    return write(`best:${ghost.code}`, JSON.stringify(ghost));
+  }
+
+  const saveImport = ghost => write(`import:${ghost.code}`, JSON.stringify(ghost));
+
+  const values = { name: 'Driver', quality: 'medium', muted: false, rival: 'best' };
+  // What each setting becomes when given `value`, or undefined to leave it.
+  const accept = {
+    name: value => cleanName(value) || 'Driver',
+    quality: value => (QUALITY.includes(value) ? value : undefined),
+    muted: value => (typeof value === 'boolean' ? value : undefined),
+    rival: value => (RIVALS.includes(value) ? value : undefined),
+  };
+  let stored = null;
+  try {
+    stored = JSON.parse(read('settings'));
+  } catch {
+    // Corrupt: the defaults will do.
+  }
+  const settings = {};
+  for (const key of Object.keys(values)) {
+    values[key] = accept[key](stored?.[key]) ?? values[key];
+    Object.defineProperty(settings, key, {
+      enumerable: true,
+      get: () => values[key],
+      set(value) {
+        const next = accept[key](value);
+        if (next === undefined) return;
+        values[key] = next;
+        write('settings', JSON.stringify(values));
+      },
+    });
+  }
+
+  function getRival(code) {
+    if (settings.rival === 'best') return getBest(code);
+    return settings.rival === 'import' ? getImport(code) : null;
+  }
+
+  return { getBest, saveBest, getImport, saveImport, getRival, settings };
+}

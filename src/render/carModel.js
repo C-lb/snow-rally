@@ -232,17 +232,31 @@ let shared; // every car uses the same geometry
 export function buildCar({ ghost = false } = {}) {
   shared ??= { body: buildParts(), wheel: buildWheel() };
 
-  const haze = ghost && new MeshBasicNodeMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.3 });
-  if (haze) haze.name = 'ghost';
+  // The ghost is two flat tints, the darker one for windows, trim and tyres.
+  const tint = color => Object.assign(
+    new MeshBasicNodeMaterial({ color, transparent: true, opacity: 0.45, depthWrite: false }), { name: 'ghost' });
+  const haze = ghost && tint(0x9fd4ff);
+  const shade = ghost && tint(0x2b5c8f);
+  // Drawn before the haze, depth only, so that just the ghost's nearest surface
+  // shows and not every part inside it.
+  const depth = ghost && new MeshBasicNodeMaterial({ transparent: true, colorWrite: false });
   const materials = {};
   const part = (name, geometry) => {
     if (!materials[name]) {
-      materials[name] = haze || new MeshStandardNodeMaterial(LOOK[name]);
-      if (!haze) materials[name].name = name;
+      materials[name] = ghost
+        ? (['glass', 'trim', 'tyre'].includes(name) ? shade : haze)
+        : new MeshStandardNodeMaterial(LOOK[name]);
+      if (!ghost) materials[name].name = name;
     }
     const mesh = new Mesh(geometry, materials[name]);
     mesh.name = name;
     mesh.castShadow = mesh.receiveShadow = !ghost;
+    if (ghost) {
+      const first = new Mesh(geometry, depth);
+      first.renderOrder = 1;
+      mesh.renderOrder = 2;
+      mesh.add(first);
+    }
     return mesh;
   };
 

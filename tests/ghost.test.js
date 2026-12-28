@@ -1,0 +1,311 @@
+import { describe, expect, test } from 'vitest';
+import { createCar } from '../src/game/car.js';
+import { createColliders } from '../src/game/colliders.js';
+import { createRecorder, parseGhost, sampleGhost } from '../src/game/ghost.js';
+import { createRace, START_S } from '../src/game/race.js';
+import { createStage } from '../src/game/stage.js';
+import { createStorage } from '../src/game/storage.js';
+import { createTerrain } from '../src/game/terrain.js';
+import { createDriver } from './driver.js';
+
+const DT = 1 / 120;
+const state = (x, more) => ({ x, y: 0, z: 2 * x, heading: 0, pitch: 0, roll: 0, ...more });
+
+// A ghost lasting `time` seconds, moving 1m along x per second.
+function ghost({ time = 2, penalty = 0, code = 'pinewood', name = 'Ann' } = {}) {
+  const recorder = createRecorder();
+  for (let i = 0; i <= Math.round(time / DT); i++) recorder.push(i * DT, state(i * DT));
+  const total = time + penalty;
+  return recorder.finish({ code, name, time, penalty, sectors: [total / 4, total / 2, total * 0.75, total] });
+}
+
+// A localStorage with switches to make it fail.
+function fake({ fail = {} } = {}) {
+  const items = new Map();
+  return {
+    items,
+    getItem(key) {
+      if (fail.get) throw new Error('blocked');
+      return items.get(key) ?? null;
+    },
+    setItem(key, value) {
+      if (fail.set) throw new Error('full');
+      items.set(key, String(value));
+    },
+  };
+}
+
+describe('recorder', () => {
+  test('takes 20 samples a second, the last at the finish', () => {
+    expect(ghost({ time: 2 }).samples).toHaveLength(41);
+    const odd = ghost({ time: 2 + 1 / 120 });
+    expect(odd.samples).toHaveLength(42);
+    expect(odd.samples.at(-1)[0]).toBeCloseTo(2.008, 2);
+    expect(odd.time).toBe(2.008);
+  });
+
+  test('takes one sample however long the countdown', () => {
+    const recorder = createRecorder();
+    for (let i = 0; i < 360; i++) recorder.push(0, state(0));
+    recorder.push(DT, state(DT));
+    const made = recorder.finish({ code: 'a', name: 'b', time: DT, penalty: 0, sectors: [0, 0, 0, DT] });
+    expect(made.samples).toHaveLength(2);
+  });
+
+  test('rounds to the centimetre and milliradian', () => {
+    const recorder = createRecorder();
+    recorder.push(0, state(1.23456, { heading: 3.14159265, roll: -0.00004 }));
+    const made = recorder.finish({ code: 'a', name: 'b', time: 0, penalty: 0, sectors: [0, 0, 0, 0] });
+    expect(made.samples[0]).toEqual([1.23, 0, 2.47, 3.142, 0, 0]);
+  });
+});
+
+describe('sampleGhost', () => {
+  test('interpolates, and holds the ends', () => {
+    const made = ghost({ time: 2 });
+    expect(sampleGhost(made, 1.025).x).toBeCloseTo(1.025, 2);
+    expect(sampleGhost(made, -1).x).toBe(0);
+    expect(sampleGhost(made, 99).x).toBe(2);
+  });
+
+  test('knows the last gap is short', () => {
+    const made = ghost({ time: 1 + 1 / 120 });
+    expect(sampleGhost(made, 1 + 1 / 240).x).toBeCloseTo(1.004, 2);
+    expect(sampleGhost(made, made.time).x).toBe(made.samples.at(-1)[0]);
+  });
+
+  test('turns the short way across the ±π seam', () => {
+    const made = ghost({ time: 0.05 });
+    made.samples[0][3] = 3.1;
+    made.samples[1][3] = -3.1;
+    const { heading } = sampleGhost(made, 0.025);
+    expect(Math.abs(heading)).toBeCloseTo(Math.PI, 6);
+    made.samples[0][3] = -3.1;
+    made.samples[1][3] = 3.1;
+    expect(Math.abs(sampleGhost(made, 0.01).heading)).toBeGreaterThan(3.1);
+  });
+});
+
+describe('parseGhost', () => {
+  const text = change => {
+    const made = ghost();
+    change?.(made);
+    return JSON.stringify(made);
+  };
+  const rejects = input => {
+    const result = parseGhost(input);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/\S/);
+    expect(result.error).not.toContain('\u2014');
+  };
+
+  test('round-trips, penalty and all', () => {
+    for (const made of [ghost(), ghost({ penalty: 6, time: 2 + 5 / 120 })]) {
+      expect(parseGhost(JSON.stringify(made))).toEqual({ ok: true, ghost: made });
+    }
+  });
+
+  test('returns a ghost for another stage, with its code', () => {
+    expect(parseGhost(JSON.stringify(ghost({ code: 'long lake' }))).ghost.code).toBe('long lake');
+  });
+
+  test('copies only the fields it knows', () => {
+    const json = text(g => { g.extra = 'x'; g.samples[0].extra = 1; });
+    const { ghost: copy } = parseGhost(json.replace('{', '{"__proto__":{"polluted":true},'));
+    expect(Object.keys(copy).sort()).toEqual(['code', 'name', 'penalty', 'samples', 'sectors', 'time', 'v']);
+    expect(copy.polluted).toBeUndefined();
+    expect({}.polluted).toBeUndefined();
+  });
+
+  test.each([
+    ['not JSON', '{oops'],
+    ['the literal NaN', '{"v":1,"time":NaN}'],
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a number', '7'],
+    ['over 5MB', `${text()}${' '.repeat(5 * 1024 * 1024)}`],
+    ['over 5MB in bytes though not in characters', `"${'é'.repeat(3 * 1024 * 1024)}"`],
+    ['not a string', undefined],
+  ])('rejects %s', (_, input) => rejects(input));
+
+  test.each([
+    ['another version', g => { g.v = 2; }],
+    ['no code', g => { delete g.code; }],
+    ['a code no stage would have', g => { g.code = '  PINEWOOD '; }],
+    ['a huge code', g => { g.code = 'a'.repeat(100000); }],
+    ['a name over 24 characters', g => { g.name = 'a'.repeat(25); }],
+    ['an empty name', g => { g.name = '   '; }],
+    ['a name that is not text', g => { g.name = { toString: 'x' }; }],
+    ['a time that is text', g => { g.time = '2'; }],
+    ['a null time', g => { g.time = null; }],
+    ['a negative time', g => { g.time = -2; }],
+    ['an enormous time', g => { g.time = 1e12; }],
+    ['a negative penalty', g => { g.penalty = -3; }],
+    ['three sectors', g => { g.sectors.pop(); }],
+    ['sectors out of order', g => { g.sectors[0] = 9; }],
+    ['a last sector that is not the result', g => { g.sectors[3] = 1.5; }],
+    ['NaN in a sample', g => { g.samples[3][1] = NaN; }],
+    ['a short sample', g => { g.samples[3].pop(); }],
+    ['a sample that is not an array', g => { g.samples[3] = { length: 6 }; }],
+    ['a sample far off the map', g => { g.samples[3][0] = 1e9; }],
+    ['a sample too few', g => { g.samples.pop(); }],
+    ['a sample too many', g => { g.samples.push(g.samples[0]); }],
+    ['samples that are not an array', g => { g.samples = 'x'.repeat(41); }],
+  ])('rejects %s', (_, change) => rejects(text(change)));
+
+  test('rejects infinity spelled as a huge number', () => {
+    rejects(text().replace('"penalty":0', '"penalty":1e999'));
+  });
+
+  test('takes a 24 character name of emoji', () => {
+    expect(parseGhost(JSON.stringify(ghost({ name: '🚗'.repeat(24) }))).ok).toBe(true);
+  });
+});
+
+describe('storage', () => {
+  const slow = ghost({ time: 3 });
+  const fast = ghost({ time: 2 });
+
+  test('keeps the best, per stage', () => {
+    const backend = fake();
+    const storage = createStorage(backend);
+    expect(storage.getBest('pinewood')).toBeNull();
+    expect(storage.saveBest(slow)).toBe(true);
+    expect(storage.saveBest(fast)).toBe(true);
+    expect(storage.saveBest(slow)).toBe(false);
+    expect(createStorage(backend).getBest('pinewood')).toEqual(fast);
+    expect(storage.getBest('long lake')).toBeNull();
+  });
+
+  test('ranks on time plus penalty', () => {
+    const storage = createStorage(fake());
+    storage.saveBest(ghost({ time: 3 }));
+    expect(storage.saveBest(ghost({ time: 2, penalty: 3 }))).toBe(false);
+    expect(storage.getBest('pinewood').time).toBe(3);
+    storage.saveBest(ghost({ time: 2.5 }));
+    expect(storage.getBest('pinewood').time).toBe(2.5);
+  });
+
+  test('keeps an import apart from the best', () => {
+    const storage = createStorage(fake());
+    storage.saveBest(slow);
+    const friend = ghost({ time: 1, name: 'Bo' });
+    expect(storage.saveImport(friend)).toBe(true);
+    expect(storage.getBest('pinewood')).toEqual(slow);
+    expect(storage.getImport('pinewood')).toEqual(friend);
+    expect(storage.saveImport(slow)).toBe(true); // a newer import replaces, faster or not
+    expect(storage.getImport('pinewood')).toEqual(slow);
+  });
+
+  test('gives the chosen rival', () => {
+    const storage = createStorage(fake());
+    storage.saveBest(slow);
+    storage.saveImport(fast);
+    expect(storage.getRival('pinewood')).toEqual(slow);
+    storage.settings.rival = 'import';
+    expect(storage.getRival('pinewood')).toEqual(fast);
+    storage.settings.rival = 'none';
+    expect(storage.getRival('pinewood')).toBeNull();
+  });
+
+  test('says when it could not save, and still has the run until reload', () => {
+    const storage = createStorage(fake({ fail: { set: true } }));
+    expect(storage.saveBest(fast)).toBe(false);
+    expect(storage.saveImport(slow)).toBe(false);
+    expect(storage.getBest('pinewood')).toEqual(fast);
+    expect(storage.getImport('pinewood')).toEqual(slow);
+    storage.settings.muted = true;
+    expect(storage.settings.muted).toBe(true);
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['null', null],
+    ['blocked', fake({ fail: { get: true, set: true } })],
+  ])('survives storage that is %s', (_, backend) => {
+    const storage = createStorage(backend);
+    expect(storage.getBest('pinewood')).toBeNull();
+    expect(() => storage.saveBest(fast)).not.toThrow();
+    expect(storage.settings.name).toBe('Driver');
+  });
+
+  test('survives a localStorage that throws on being looked at', () => {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new Error('denied'); } });
+    try {
+      expect(createStorage().getBest('pinewood')).toBeNull();
+    } finally {
+      delete globalThis.localStorage;
+    }
+  });
+
+  test('ignores corrupt stored data', () => {
+    const backend = fake();
+    createStorage(backend).saveBest(fast);
+    const [key] = backend.items.keys();
+    for (const junk of ['{', 'null', '{"v":1}', JSON.stringify({ ...fast, code: 'long lake' })]) {
+      backend.items.set(key, junk);
+      expect(createStorage(backend).getBest('pinewood')).toBeNull();
+      expect(createStorage(backend).saveBest(slow)).toBe(true);
+    }
+  });
+
+  test('has settings with safe defaults', () => {
+    const defaults = { name: 'Driver', quality: 'medium', muted: false, rival: 'best' };
+    expect({ ...createStorage(fake()).settings }).toEqual(defaults);
+    for (const junk of ['{', 'null', '[]', '"x"', '{"name":7,"quality":"ultra","muted":"yes","rival":"all"}']) {
+      const backend = fake();
+      backend.items.set('snow-rally:settings', junk);
+      expect({ ...createStorage(backend).settings }).toEqual(defaults);
+    }
+  });
+
+  test('saves settings, and keeps the name between 1 and 24 characters', () => {
+    const backend = fake();
+    const { settings } = createStorage(backend);
+    Object.assign(settings, { name: '  Ann  ', quality: 'high', muted: true, rival: 'none' });
+    expect({ ...createStorage(backend).settings })
+      .toEqual({ name: 'Ann', quality: 'high', muted: true, rival: 'none' });
+    settings.name = '🚗'.repeat(30);
+    expect(Array.from(settings.name)).toHaveLength(24);
+    settings.name = '   ';
+    expect(settings.name).toBe('Driver');
+    settings.quality = 'ultra';
+    expect(settings.quality).toBe('high');
+  });
+});
+
+test('a scripted run finishes, saves, reloads and replays within 5cm', () => {
+  const stage = createStage('pinewood');
+  const terrain = createTerrain(stage);
+  const car = createCar(terrain, createColliders());
+  car.reset(START_S);
+  const race = createRace(stage, terrain);
+  const recorder = createRecorder();
+  const driver = createDriver(terrain);
+  const path = [];
+  for (let step = 0; race.phase !== 'finished' && step < 400 / DT; step++) {
+    car.step(race.controls(driver(car.state), car.state.speed), DT);
+    expect(race.update(car.state, DT)).toBeNull();
+    recorder.push(race.time, car.state);
+    if (race.phase !== 'countdown') path.push([race.time, car.state.x, car.state.y, car.state.z]);
+  }
+  expect(race.phase).toBe('finished');
+  const { time, penalty, sectors } = race;
+  const backend = fake();
+  const made = recorder.finish({ code: stage.code, name: 'Test', time, penalty, sectors });
+  expect(createStorage(backend).saveBest(made)).toBe(true);
+
+  const [stored] = backend.items.values();
+  expect(stored.length).toBeLessThan(250 * 1024 * Math.max(1, time / 180));
+  console.log(`ghost: ${stored.length} bytes for ${time.toFixed(2)}s`);
+  const loaded = createStorage(backend).getBest(stage.code);
+  expect(loaded).not.toBeNull();
+
+  let worst = 0;
+  for (const [t, x, y, z] of path) {
+    const at = sampleGhost(loaded, t);
+    worst = Math.max(worst, Math.hypot(at.x - x, at.y - y, at.z - z));
+  }
+  console.log(`replay: worst ${(worst * 100).toFixed(2)}cm over ${path.length} steps`);
+  expect(worst).toBeLessThan(0.05);
+});

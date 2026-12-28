@@ -12,6 +12,9 @@
     #panel { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
       justify-content: center; gap: 16px; padding: 24px; text-align: center; background: #1b2430; }
     #panel[hidden] { display: none; }
+    #hud { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); width: max-content;
+      max-width: calc(100% - 32px); text-align: center; white-space: pre-line; font-size: 20px; line-height: 1.5;
+      font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000, 0 0 8px #000; pointer-events: none; }
     #panel h1 { margin: 0; font-size: 24px; }
     #panel p { margin: 0; max-width: 46ch; line-height: 1.5; }
     #panel button { font: inherit; padding: 10px 24px; border: 1px solid #6b7a8d; border-radius: 6px;
@@ -21,6 +24,7 @@
 </head>
 <body>
   <canvas id="view"></canvas>
+  <div id="hud"></div>
   <div id="panel" role="status"><p>Starting</p></div>
   <noscript><p style="position: fixed; top: 0; left: 0; padding: 24px">This game needs JavaScript.</p></noscript>
   <!-- Not a module, so it still runs when main.js fails to load or never finishes starting. -->
