@@ -278,7 +278,8 @@ async function startScene(renderer, textures) {
         readout(race, rival, result?.note);
       }
       aimShadow();
-      scatter.update(camera.position, windTime ?? now / 1000);
+      scatter.update(camera, { sun, seconds: windTime ?? now / 1000 });
+      structures.update(camera.position);
       renderer.render(scene, camera);
     },
     stopped,

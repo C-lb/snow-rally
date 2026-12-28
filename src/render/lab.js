@@ -165,7 +165,9 @@ export async function createLab(renderer, textures) {
   views['pole tip'] = { from: downSun(pole, 14, 4, 2.5), to: downSun(pole, 24, 0, 0) };
   const wood = [-10, 0, 100];
   const trees = { pine: [], dead: [], rock: [], grass: [], pole: [], post: [] };
-  const plant = (kind, x, z, variant = 0, scale = 1) => trees[kind].push({ x, y: 0, z, rot: x * 7 + z, scale, variant });
+  const plant = (kind, x, z, variant = 0, scale = 1) => trees[kind].push({
+    x, y: 0, z, rot: x * 7 + z, scale, variant, chance: trees[kind].length * 0.6180339887 % 1,
+  });
   for (let i = 0; i < 7; i++) {
     const [x, , z] = downSun(wood, (i * 7) % 5, (i - 3) * 3.4, 0);
     plant('pine', x, z, i % 3, 0.7 + (i * 5) % 7 * 0.07);
@@ -210,7 +212,7 @@ export async function createLab(renderer, textures) {
     // Call before each render.
     update() {
       followShadow(sky.sun, controls.target);
-      scatter.update(camera.position);
+      scatter.update(camera);
     },
   };
 }

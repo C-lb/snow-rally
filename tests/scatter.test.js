@@ -1,12 +1,16 @@
+import { Matrix4, Vector3 } from 'three/webgpu';
 import { describe, expect, test } from 'vitest';
 import { BODY, createCar } from '../src/game/car.js';
 import { createColliders } from '../src/game/colliders.js';
 import {
-  addSceneryColliders, addStructureColliders, bridgeRoom, placeScenery, planStructures, solidRadius,
+  addSceneryColliders, addStructureColliders, bridgeRoom, placeScenery, planStructures, SINK, solidsOf,
 } from '../src/game/scenery.js';
 import { createStage, PRESETS } from '../src/game/stage.js';
 import { createTerrain, ROAD_HALF } from '../src/game/terrain.js';
+import { createPlants } from '../src/render/plants.js';
+import { buildScatter } from '../src/render/scatter.js';
 import { createDriver } from './driver.js';
+import { fakeMaterials } from './fakeMaterials.js';
 
 const DT = 1 / 120;
 const SOLID = ['pine', 'dead', 'rock', 'post'];
@@ -20,6 +24,45 @@ const stages = PRESETS.map(({ code }) => {
   return { code, stage, terrain, placements, plan, colliders };
 });
 const lateral = (terrain, p) => Math.abs(terrain.nearest(p.x, p.z).lateral);
+
+// What a car would meet of each thing as it is drawn, 0.1 to 0.7m above the snow:
+// calls visit(placement, points, top) with those vertices, and its height above the snow.
+function drawn(kind, list, visit) {
+  const group = buildScatter({ pine: [], dead: [], rock: [], grass: [], pole: [], post: [], [kind]: list }, fakeMaterials()).group;
+  const by = new Map(list.map(p => [`${Math.fround(p.x)},${Math.fround(p.z)}`, p]));
+  const matrix = new Matrix4(), v = new Vector3();
+  let seen = 0;
+  group.traverse(mesh => {
+    if (mesh.name !== kind) return;
+    const at = mesh.geometry.getAttribute('position'), root = mesh.root.array;
+    for (let i = 0; i < root.length / 4; i++) {
+      const p = by.get(`${root[i * 4]},${root[i * 4 + 2]}`), snow = p.y + SINK[kind] * p.scale;
+      matrix.fromArray(mesh.instanceMatrix.array, i * 16);
+      const points = [];
+      let top = -Infinity;
+      for (let k = 0; k < at.count; k++) {
+        v.fromBufferAttribute(at, k).applyMatrix4(matrix);
+        top = Math.max(top, v.y - snow);
+        if (v.y > snow + 0.1 && v.y < snow + 0.7) points.push([v.x, v.z]);
+      }
+      visit(p, points, top);
+      seen++;
+    }
+  });
+  expect(seen).toBe(list.length);
+}
+
+// How far the circles stick out past the points, and fall short of them, at worst.
+function misfit(circles, points) {
+  let over = 0, under = 0;
+  for (let k = 0; k < 24; k++) {
+    const a = k * Math.PI / 12, x = Math.sin(a), z = Math.cos(a);
+    const by = Math.max(...circles.map(c => c.x * x + c.z * z + c.r)) - Math.max(...points.map(p => p[0] * x + p[1] * z));
+    over = Math.max(over, by);
+    under = Math.max(under, -by);
+  }
+  return { over, under };
+}
 
 // Distance from a point to the segment a-b, in plan.
 function offSegment(p, a, b) {
@@ -49,8 +92,7 @@ describe.each(stages)('scenery on $code', ({ code, stage, terrain, placements, p
 
   test('nothing solid within 5m of the centre line, nothing at all on the road', () => {
     for (const kind of SOLID) {
-      const worst = Math.min(...placements[kind].map(p => lateral(terrain, p) - solidRadius(kind, p)));
-      expect(worst, kind).toBeGreaterThan(5);
+      for (const p of placements[kind]) for (const c of solidsOf(kind, p)) expect(lateral(terrain, c) - c.r, kind).toBeGreaterThan(5);
     }
     for (const list of Object.values(placements)) for (const p of list) expect(lateral(terrain, p)).toBeGreaterThan(5);
   });
@@ -73,6 +115,33 @@ describe.each(stages)('scenery on $code', ({ code, stage, terrain, placements, p
     for (const kind of ['pine', 'rock']) for (const p of placements[kind]) {
       if (lateral(terrain, p) <= 20) expect(colliders.query(p.x, p.z, 0.01).length).toBeGreaterThan(0);
     }
+  });
+
+  test('rocks stop a car where they are drawn, and none is too low to see', () => {
+    drawn('rock', placements.rock, (p, points, top) => {
+      const circles = solidsOf('rock', p);
+      if (lateral(terrain, p) <= 20) expect(top).toBeGreaterThan(0.23);
+      if (!circles.length) return expect(top).toBeLessThan(0.27);
+      const { over, under } = misfit(circles, points);
+      expect(over).toBeLessThan(0.25 * p.scale);
+      expect(under).toBeLessThan(0.25 * p.scale);
+    });
+  });
+
+  test('trunks and posts stop a car where they are drawn', () => {
+    // Trunks have no vertices at bumper height, so this goes by the ring just below.
+    const plants = createPlants();
+    for (const kind of ['pine', 'dead', 'post']) plants[kind].forEach(({ near }, variant) => {
+      const at = near.getAttribute('position'), look = near.getAttribute('look');
+      let wide = 0;
+      for (let i = 0; i < at.count; i++) {
+        const y = at.getY(i);
+        if (y < 0 || y > 0.3 || (kind === 'pine' && look.getZ(i) < 1)) continue;
+        wide = Math.max(wide, Math.hypot(at.getX(i), at.getZ(i)));
+      }
+      const [{ r }] = solidsOf(kind, { x: 0, z: 0, scale: 1, variant });
+      if (wide) expect(Math.abs(r - wide), `${kind} ${variant}`).toBeLessThan(0.05);
+    });
   });
 
   test('scenery stays out of cabins and off walls', () => {

@@ -532,7 +532,7 @@ const createAir = () => ({ eye: uniform(new Vector2()), now: uniform(0), before:
 // Every instance carries `root`: where it stands, and a random number from 0 to 1.
 const root = /*@__PURE__*/ referenceAttribute('root', 'vec4');
 
-export const FADE = { detail: [112, 128], end: [560, 600], small: [66, 80] }; // metres from the viewer
+export const FADE = { detail: [72, 88], end: [560, 600], small: [66, 80] }; // metres from the viewer
 
 // Moves an instance by `bend(height, time)`, and tells the velocity output how it
 // stood a frame ago. Its own matrix never moves, so the place in the list it had then
@@ -612,7 +612,7 @@ function createTree(textures, sun, air, light, fade = null) {
     const lone = fract(sin(floor(row).mul(12.99).add(sign(at.x).mul(3.1))).mul(437.5));
     const twig = fract(row).sub(0.5).abs().mul(2);
     const width = lone.mul(0.55).add(1.42).sub(look.w.mul(1.75)).add(tuft.sub(0.5).mul(0.9)).add(cover.mul(0.3));
-    const kept = twig.lessThan(mix(width, float(1.15).sub(look.w.mul(0.3)), smoothstep(40, 90, away)))
+    const kept = twig.lessThan(mix(width, float(1.15).sub(look.w.mul(0.3)), smoothstep(38, 74, away)))
       .or(wood.greaterThan(0.5)).or(open.lessThan(0.2));
     return cutOut(material, fade === 'near' ? kept.and(grain.greaterThanEqual(simple)) : kept);
   } else if (fade === 'far') {

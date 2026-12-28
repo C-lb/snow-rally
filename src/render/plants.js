@@ -7,6 +7,7 @@
 
 import { BufferAttribute, BufferGeometry, IcosahedronGeometry } from 'three/webgpu';
 import { makeRng } from '../game/rng.js';
+import { rockShape } from '../game/rockShape.js';
 
 const TURN = Math.PI * 2;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -112,7 +113,7 @@ function growPine({ height, reach, skirt, whorls, boughs, sag, taper, load }, rn
         twist: between(-0.22, 0.22),
         snow: Math.max(0.15, Math.min(1.1, load + between(-0.35, 0.25))),
         open: lerp(0.62, 1, t),
-        tier: t,
+        tier: t, whorl: i,
       });
     }
   }
@@ -156,12 +157,36 @@ function boughFull(to, b) {
 }
 
 // The same bough in two triangles, folded where it droops.
-function boughSimple(to, b, wide = 0.8) {
+function boughSimple(to, b, wide) {
   const put = boughVertex(to, b);
   const root = put(0, 0, 0.8, 0.45), tip = put(1, 0, 0.8, 1);
   const left = put(0.58, -wide, 0.8, 0.85), right = put(0.58, wide, 0.8, 0.85);
   to.face(root, left, right);
   to.face(left, tip, right);
+}
+
+// From afar, one closed tier for a pair of whorls, `gap` metres above the next: a
+// small umbrella that hangs over the one below, with points for boughs, notches
+// between them and bare needles showing along its rim.
+const POINTS = 4;
+function tier(to, whorl, gap) {
+  const mean = key => whorl.reduce((sum, b) => sum + b[key], 0) / whorl.length;
+  const y = mean('y'), length = mean('length'), open = mean('open'), high = whorl[0].tier;
+  const snow = b => (b?.snow ?? mean('snow')) * lerp(1.14, 0.76, high);
+  // Snow lies in patches that carry on round the tree, and differ from tier to tier.
+  const patch = (a, out) => [Math.sin(a) * out * 1.7 + whorl[0].whorl * 1.9, Math.cos(a) * out * 1.7 + whorl[0].whorl * 3.1];
+  const top = to.vertex([0, y + gap * 0.62, 0], { n: [0, 1, 0], at: patch(0, 0), snow: snow() * 1.02, open: open * 0.7 });
+  const rim = [];
+  for (let k = 0; k < POINTS * 2; k++) {
+    const a = whorl[0].angle + k / (POINTS * 2) * TURN, own = whorl[(k >> 1) % whorl.length], notch = k % 2;
+    const out = notch ? length * 0.74 : lerp(length, own.length, 0.6) * 1.06;
+    const drop = Math.min(length * (own.rise - own.sag) * (notch ? 0.55 : 1), -gap * (notch ? 0.5 : 0.62));
+    rim.push(to.vertex([Math.sin(a) * out, y + drop, Math.cos(a) * out], {
+      n: unit([Math.sin(a), 0.85, Math.cos(a)]), at: patch(a, out),
+      snow: snow(own) * (notch ? 0.6 : 0.79), open: open * (notch ? 0.8 : 1), rim: 1,
+    }));
+  }
+  rim.forEach((v, k) => to.face(top, v, rim[(k + 1) % rim.length]));
 }
 
 // What shows between the boughs: the dark inside of the tree.
@@ -192,8 +217,8 @@ function pine(variant) {
   // The leading shoot.
   tube(near, [{ p: [0, shape.height * 0.93, 0], r: 0.05 }, { p: [0.03, shape.height * 1.02, 0.02], r: 0 }], 4, { snow: 1 });
   trunk(far, shape.height, 3);
-  core(far, shape, 5);
-  boughs.forEach((b, i) => { if (i % 2 || b.tier > 0.85) boughSimple(far, b, 1.2); });
+  core(far, shape, 3);
+  for (let i = 0; i < shape.whorls; i += 2) tier(far, boughs.filter(b => b.whorl === i), 2 * shape.height / shape.whorls);
   // For the shadow map: a third of the boughs, drawn wider.
   trunk(shade, shape.height, 4);
   core(shade, shape, 5);
@@ -239,30 +264,16 @@ function deadTree() {
 
 // ---- Rocks ----
 
-// A ball cut by random planes, which leaves broad faces and blunt edges.
 function rock(variant) {
-  const rng = makeRng(`rock ${variant}`);
-  const [wide, tall, cuts] = [[1, 0.78, 9], [1.3, 0.5, 8], [0.85, 1.05, 11]][variant];
-  const geometry = new IcosahedronGeometry(1, 4);
-  const p = geometry.getAttribute('position');
-  const planes = Array.from({ length: cuts }, () => {
-    const a = rng() * TURN, y = rng() * 1.5 - 0.5, r = Math.sqrt(Math.max(0, 1 - y * y));
-    return { n: unit([Math.sin(a) * r, y, Math.cos(a) * r]), d: 0.62 + 0.26 * rng() };
-  });
-  const lump = (x, y, z) => 0.03 * (Math.sin(x * 7 + y * 5) + Math.sin(z * 8 - y * 6 + variant) + Math.sin((x + z) * 11));
+  const ball = new IcosahedronGeometry(1, 4), p = ball.getAttribute('position');
+  const shape = rockShape(variant);
   const at = new Map(), points = [], index = [];
   for (let i = 0; i < p.count; i++) {
-    let v = [p.getX(i), p.getY(i), p.getZ(i)];
+    const v = [p.getX(i), p.getY(i), p.getZ(i)];
     const key = v.map(c => Math.round(c * 1e4)).join();
     if (!at.has(key)) {
-      const k = 1 + lump(...v);
-      v = v.map(c => c * k);
-      for (const { n, d } of planes) {
-        const over = v[0] * n[0] + v[1] * n[1] + v[2] * n[2] - d;
-        if (over > 0) v = add(v, n, -over * 0.92);
-      }
       at.set(key, points.length / 3);
-      points.push(v[0] * wide, v[1] * tall + 0.18, v[2]);
+      points.push(...shape(...v));
     }
     index.push(at.get(key));
   }
@@ -271,7 +282,8 @@ function rock(variant) {
   out.setIndex(index);
   out.computeVertexNormals();
   out.computeBoundingSphere();
-  geometry.dispose();
+  out.computeBoundingBox();
+  ball.dispose();
   return { near: out };
 }
 

@@ -5,9 +5,12 @@
 // and +X its left, then merged into one mesh per material. Uvs are in metres, u along
 // the grain, and start somewhere else on every part so that no two boards match.
 
-import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3 } from 'three/webgpu';
+import { Box3, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3 } from 'three/webgpu';
 import { makeRng } from '../game/rng.js';
 import { addStructureColliders, BRIDGE, CABINS, GANTRY, planStructures, WALL, wingOf } from '../game/scenery.js';
+import { smooth } from '../game/terrain.js';
+import { FADE } from './materials.js';
+import { freeze } from './scatter.js';
 
 const v = new Vector3(), n = new Vector3();
 const at = (x, y, z) => new Matrix4().setPosition(x, y, z);
@@ -120,7 +123,6 @@ function workshop(rng, sky = () => 1) {
   };
 }
 
-const smooth = t => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u); };
 // A little unevenness, the same at the same place.
 const lumps = (x, z) => Math.sin(x * 1.7 + z * 0.6) * 0.5 + Math.sin(z * 2.3 - x * 0.9) * 0.3 + Math.sin(x * 4.1 + z * 3.7) * 0.2;
 
@@ -367,7 +369,9 @@ function gantry(shop, plan, terrain) {
 }
 
 // Builds every structure and adds its colliders. The group's userData has the `plan`,
-// and `lamps`, the lit windows as bakeTreeShade() takes them.
+// and `lamps`, the lit windows as bakeTreeShade() takes them. Besides what a Group has
+// it gets update(cameraPos), to call once a frame, which hides what is too far off, and
+// dispose(), which frees the shapes but not the materials.
 export function buildStructures(stage, terrain, materials, colliders) {
   const plan = planStructures(stage, terrain);
   addStructureColliders(plan, colliders);
@@ -393,5 +397,17 @@ export function buildStructures(stage, terrain, materials, colliders) {
   for (const g of plan.gantries) build(`${g.name} gantry`, shop => gantry(shop, g, terrain));
 
   group.userData = { plan, lamps };
-  return group;
+  freeze(group);
+  const boxes = group.children.map(building => new Box3().setFromObject(building));
+  return Object.assign(group, {
+    update({ x, z }) {
+      group.children.forEach((building, i) => {
+        const { min, max } = boxes[i];
+        building.visible = Math.hypot(Math.max(min.x - x, 0, x - max.x), Math.max(min.z - z, 0, z - max.z)) < FADE.end[1];
+      });
+    },
+    dispose() {
+      group.traverse(mesh => mesh.geometry?.dispose());
+    },
+  });
 }

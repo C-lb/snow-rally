@@ -1,12 +1,13 @@
 // Where everything beside the road stands. Placement only: no meshes here.
 //
-// placeScenery() gives the instanced things, {kind: [{x, y, z, rot, scale, variant}]},
+// placeScenery() gives the instanced things, {kind: [{x, y, z, rot, scale, variant, chance}]},
 // and planStructures() the built ones. Both follow from the stage's code alone. Each
 // spot on the ground draws its own random numbers, so what stands there does not
 // depend on what was turned down before it.
 
 import { fbm, noise2 } from './noise.js';
 import { makeRng } from './rng.js';
+import { rockShape } from './rockShape.js';
 import { BANK_END, ROAD_HALF, smooth } from './terrain.js';
 
 const SIGHT = 60; // metres of road a driver should see ahead
@@ -21,9 +22,20 @@ const FOREST = [
   { from: 170, to: 430, pitch: 14, fill: 0.92, size: [1.05, 1.6] },
 ];
 
-// Trunk radius at scale 1, by variant. Rocks take their whole width.
-const RADIUS = { pine: [0.24, 0.19, 0.22], dead: [0.2], rock: [0.95, 1.2, 0.8], post: [0.08], pole: [0.03] };
-export const solidRadius = (kind, p) => (RADIUS[kind]?.[p.variant] ?? 0) * p.scale;
+// How deep things stand in the snow, and how far they may lean in radians, at scale 1.
+export const SINK = { pine: 0.12, dead: 0.15, rock: 0.22, grass: 0.04, pole: 0, post: 0 };
+const LEAN = { pine: 0.055, dead: 0.13, rock: 0.22, grass: 0, pole: 0.09, post: 0.09 };
+
+// Which way something leans, as a turn of `angle` about the level axis (x, z).
+export const leanOf = (kind, { chance }) => ({
+  x: Math.sin(chance * 97), z: Math.cos(chance * 97), angle: LEAN[kind] * (chance * 7.7 % 1),
+});
+
+// The space a rock is given, by variant. Its own outline is a little smaller.
+const ROCK_ROOM = [0.95, 1.2, 0.8];
+const TRUNK = { pine: [0.21, 0.25, 0.14], dead: [0.2], post: [0.08] }; // radius just above the snow
+const BUMPER = { from: 0.1, to: 0.7 }; // metres above the snow
+const LOW = 0.25; // a rock that rises less than this doesn't stop a car
 
 // Built things, in metres. Widths are from the centre line.
 export const BRIDGE = { wall: 3.65, thick: 0.3, eaves: 4.5, wing: { reach: 14, end: 8.4 } };
@@ -49,6 +61,70 @@ const beside = (terrain, s, lateral) => {
   const p = terrain.at(s);
   return { x: p.x + lateral * Math.cos(p.heading), z: p.z - lateral * Math.sin(p.heading), heading: p.heading, y: p.y };
 };
+
+// ---- What stops a car ----
+
+// Points spread evenly over each kind of rock.
+const rocks = [0, 1, 2].map(variant => {
+  const shape = rockShape(variant), count = 700;
+  return Array.from({ length: count }, (_, i) => {
+    const y = 1 - (2 * i + 1) / count, r = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5));
+    return shape(r * Math.sin(a), y, r * Math.cos(a));
+  });
+});
+
+// Those points as the rock lies, from where it stands: `u` and `v` along its own
+// sides, and the height above the snow.
+function lying(p) {
+  const { x, z, angle } = leanOf('rock', p), sin = Math.sin(angle), cos = Math.cos(angle);
+  const c = Math.cos(p.rot), s = Math.sin(p.rot);
+  // The leaning axis in the rock's own frame.
+  const ax = x * c - z * s, az = x * s + z * c;
+  return rocks[p.variant].map(([px, py, pz]) => {
+    const along = (px * ax + pz * az) * (1 - cos);
+    return {
+      u: p.scale * (px * cos - az * py * sin + ax * along),
+      v: p.scale * (pz * cos + ax * py * sin + az * along),
+      height: p.scale * (py * cos + (az * px - ax * pz) * sin - SINK.rock),
+    };
+  });
+}
+
+const rockTop = p => lying(p).reduce((top, { height }) => Math.max(top, height), -Infinity);
+
+// The circles, {x, z, r}, that stand for something in the way of a car. A rock gets
+// two, side by side along whichever axis fits what shows at bumper height the best.
+const WAYS = Array.from({ length: 24 }, (_, i) => [Math.sin(i * Math.PI / 12), Math.cos(i * Math.PI / 12)]);
+export function solidsOf(kind, p) {
+  if (TRUNK[kind]) return [{ x: p.x, z: p.z, r: TRUNK[kind][p.variant] * p.scale }];
+  if (kind !== 'rock' || rockTop(p) < LOW) return [];
+  const shown = lying(p).filter(({ height }) => height > BUMPER.from && height < BUMPER.to);
+  // How far out it goes each way, and how far the circles would.
+  const outline = WAYS.map(([x, z]) => shown.reduce((most, { u, v }) => Math.max(most, u * x + v * z), -Infinity));
+  let best = null;
+  for (let i = 0; i < 12; i++) {
+    const [ax, az] = WAYS[i], along = [outline[i], outline[i + 12]], across = [outline[i + 6], outline[(i + 18) % 24]];
+    const mid = (along[0] - along[1]) / 2, off = (across[0] - across[1]) / 2;
+    const u = ax * mid + WAYS[i + 6][0] * off, v = az * mid + WAYS[i + 6][1] * off;
+    const wide = (across[0] + across[1]) / 2, apart = Math.max(0, (along[0] + along[1]) / 2 - wide);
+    const over = WAYS.map(([x, z], k) => u * x + v * z + apart * Math.abs(ax * x + az * z) + wide - outline[k]);
+    const most = Math.max(...over), least = Math.min(...over);
+    // Shrunk to stick out as far at one place as it falls short at another.
+    if (!best || most - least < best.miss) best = { miss: most - least, u, v, ax, az, apart, r: wide - (most + least) / 2 };
+  }
+  const { u, v, ax, az, apart, r } = best, c = Math.cos(p.rot), s = Math.sin(p.rot);
+  return [1, -1].map(side => {
+    const a = u + side * apart * ax, b = v + side * apart * az;
+    return { x: p.x + a * c + b * s, z: p.z - a * s + b * c, r };
+  });
+}
+
+// Trees, rocks and fence posts stop a car. Grass doesn't, and snow poles bend.
+export function addSceneryColliders(placements, colliders) {
+  for (const [kind, list] of Object.entries(placements)) for (const p of list) {
+    for (const { x, z, r } of solidsOf(kind, p)) colliders.addCircle(x, z, r);
+  }
+}
 
 // ---- Structures ----
 
@@ -256,8 +332,11 @@ export function placeScenery(stage, terrain) {
   const placed = { pine: [], dead: [], rock: [], grass: [], pole: [], post: [] };
   const { path } = terrain;
 
-  const put = (kind, x, z, rot, scale, variant, sunk = 0) =>
-    placed[kind].push({ x, y: terrain.height(x, z) - sunk * scale, z, rot, scale, variant });
+  // `chance` is a number from 0 to 1 for whatever else sets one apart from the next.
+  const made = (kind, x, z, rot, scale, variant) => ({
+    x, y: terrain.height(x, z) - SINK[kind] * scale, z, rot, scale, variant, chance: placed[kind].length * 0.6180339887 % 1,
+  });
+  const put = (kind, ...where) => placed[kind].push(made(kind, ...where));
 
   // Not on the ice, the bridge's approach, or anything built. `room` is how much
   // space the thing itself needs.
@@ -322,13 +401,13 @@ export function placeScenery(stage, terrain) {
     const scale = size[0] + (size[1] - size[0]) * luck[3] * (0.55 + 0.45 * density);
     // Dead trees gather where the stand is thin.
     if (d < 170 && luck[4] < (density < 0.4 ? 0.13 : 0.022)) {
-      put('dead', x, z, luck[5] * 2 * Math.PI, scale, 0, 0.15);
+      put('dead', x, z, luck[5] * 2 * Math.PI, scale, 0);
       return;
     }
     // Slim trees keep together, young broad ones stand at the edges.
     const kind = noise2(x / 45, z / 45, seed + 31) + (luck[4] - 0.5) * 1.5;
     const variant = density < 0.5 && luck[5] < 0.5 ? 2 : kind > 0.12 ? 1 : 0;
-    put('pine', x, z, luck[5] * 2 * Math.PI, scale, variant, 0.12);
+    put('pine', x, z, luck[5] * 2 * Math.PI, scale, variant);
   }));
 
   // Rocks lie in groups, half buried.
@@ -337,10 +416,13 @@ export function placeScenery(stage, terrain) {
     if (luck[2] > chance) return;
     const at = terrain.nearest(x, z), d = Math.abs(at.lateral);
     const scale = 0.35 + 1.15 * luck[3] ** 2.2, variant = Math.floor(luck[4] * 3);
-    const radius = RADIUS.rock[variant] * scale;
+    const radius = ROCK_ROOM[variant] * scale;
     if (d > 75 || d - radius < BANK_END + 0.3 || !free(x, z, at, radius)) return;
     if (radius > 0.7 && d < 45 && inSight(x, z)) return;
-    put('rock', x, z, luck[5] * 2 * Math.PI, scale, variant, 0.22);
+    const rock = made('rock', x, z, luck[5] * 2 * Math.PI, scale, variant);
+    // Near the road, nothing that looks solid may let a car through.
+    if (d < 21 && rockTop(rock) < LOW) return;
+    placed.rock.push(rock);
   });
 
   // Grass that stands clear of the snow, thickest where the wind has thinned it.
@@ -349,7 +431,7 @@ export function placeScenery(stage, terrain) {
     if (luck[2] > chance) return;
     const at = terrain.nearest(x, z), d = Math.abs(at.lateral);
     if (d > 42 || d < BANK_END + 0.25 || !free(x, z, at, 0)) return;
-    put('grass', x, z, luck[4] * 2 * Math.PI, 0.6 + 0.8 * luck[3], luck[5] < 0.5 ? 0 : 1, 0.04);
+    put('grass', x, z, luck[4] * 2 * Math.PI, 0.6 + 0.8 * luck[3], luck[5] < 0.5 ? 0 : 1);
   });
 
   // Snow poles down both edges, closer together through bends.
@@ -370,11 +452,4 @@ export function placeScenery(stage, terrain) {
     if (!gone && near > ROAD_HALF + 3 && terrain.iceEdge(p.x, p.z) > 1) put('post', p.x, p.z, p.heading + (rng() - 0.5) * 0.3, scale, 0);
   }
   return placed;
-}
-
-// Trees, rocks and fence posts stop a car. Grass doesn't, and snow poles bend.
-export function addSceneryColliders(placements, colliders) {
-  for (const kind of ['pine', 'dead', 'rock', 'post']) {
-    for (const p of placements[kind]) colliders.addCircle(p.x, p.z, solidRadius(kind, p));
-  }
 }
