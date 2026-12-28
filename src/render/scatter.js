@@ -216,14 +216,7 @@ function chosen(name, geometry, material, data, sphere, sorted = false) {
     mesh.count = 0;
     mesh.visible = false;
   };
-  // The same trees again in another material, drawn first.
-  const depth = () => {
-    const first = instanced(`${name} depth`, geometry, null, own, sphere);
-    first.instanceMatrix = mesh.instanceMatrix;
-    first.root = mesh.root;
-    return first;
-  };
-  return { mesh, data, show, hide, depth };
+  return { mesh, data, show, hide };
 }
 
 // Works out where everything in a group is, once. After that it must not be moved.
@@ -280,15 +273,13 @@ export function buildScatter(placements, materials, mirrors = () => false) {
         parts: sets.map(({ kind, plant, data }) => {
           const full = chosen(kind, plant.near, null, data, box.sphere, true), simple = chosen(`${kind} far`, plant.far, null, data, box.sphere);
           const shade = chosen(`${kind} shadow`, plant.shade, materials.treeShadow, data, box.sphere);
-          const first = full.depth();
           // Before the ground, much of which they hide.
-          first.renderOrder = -2;
           full.mesh.renderOrder = simple.mesh.renderOrder = -1;
           full.mesh.receiveShadow = simple.mesh.receiveShadow = true;
           shade.mesh.castShadow = true;
           shade.mesh.layers.set(SHADOW_LAYER);
-          near.add(first, full.mesh, simple.mesh, shade.mesh);
-          return { full, first, simple, shade, data };
+          near.add(full.mesh, simple.mesh, shade.mesh);
+          return { full, simple, shade, data };
         }),
       });
     }
@@ -340,13 +331,10 @@ export function buildScatter(placements, materials, mirrors = () => false) {
         near.visible = !merged;
         if (merged) continue;
         const own = range(box, x, z), inView = sees(box.x, box.z, box.round);
-        for (const { full, first, simple, shade, data } of parts) {
+        for (const { full, simple, shade, data } of parts) {
           if (inView && own.near <= stop + SLACK) full.show(x, z, between(data, 0, stop + SLACK));
           else full.hide();
           full.mesh.material = own.far < start - SLACK ? materials.treeFull : materials.treeNear;
-          first.material = full.mesh.material.first;
-          first.count = full.mesh.count;
-          first.visible = full.mesh.visible;
           if (inView && own.far >= start - SLACK) simple.show(x, z, between(data, start - SLACK, end + SLACK));
           else simple.hide();
           simple.mesh.material = own.near > stop + SLACK && own.far < thin - SLACK ? materials.tree : materials.treeFar;

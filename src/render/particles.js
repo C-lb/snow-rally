@@ -21,14 +21,12 @@ import {
 } from 'three/tsl';
 import { curlNoise } from 'three/addons/tsl/math/curlNoise.js';
 import { BRIDGE } from '../game/scenery.js';
+import { PRESETS } from './effects.js';
 import { createHeightWindow } from './heightWindow.js';
 import { BOX as SHADOW_BOX } from './shadowBox.js';
 import { GRIT_LIFE, PUFF_LIFE, createDealer, emission, exhaustRate, sprayRates, treadSlide } from './spray.js';
 import { fbm, hashCell, hashPair } from './tslNoise.js';
 
-export const PRESETS = {
-  low: { flakes: 15000, spray: 3000 }, medium: { flakes: 35000, spray: 8000 }, high: { flakes: 60000, spray: 12000 },
-};
 const MOST = PRESETS.high;
 
 const BOX = 60; // metres along each side of the box of falling snow
@@ -100,7 +98,8 @@ function bakePuffs(renderer) {
 //   update(dt, camera, carState)   once a frame, with the car as drawn, once the camera
 //                                  is in place and before rendering. dt is 0 while the
 //                                  game is paused, and everything hangs still.
-//   setCounts(flakes, spray)       at any time, up to PRESETS.high
+//   setCounts(flakes, spray)       at any time, up to the high preset
+//   show(on)                       off costs nothing: nothing moves and nothing is drawn
 //   clear()                        takes the spray away, after a restart
 //   setDepth(node)                 the texture that puffs read the depth of the scene behind
 //                                  them from, such as a pass's depth. It may be any size.
@@ -487,7 +486,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
 
   let last = null; // the view matrix of the frame before
   function update(dt, camera, state) {
-    if (!sun.shadow.map) return; // nothing has been drawn yet
+    if (!group.visible || !sun.shadow.map) return; // the map comes with the first frame
     if (!meshes) build();
     camera.updateMatrixWorld();
     eyeNow.setFromMatrixPosition(camera.matrixWorld);
@@ -524,12 +523,21 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     stale = false;
   }
 
+  function clear() {
+    alive.value = 0;
+    fresh = true;
+  }
+
   return {
     group, update, setCounts,
     get counts() { return { ...counts }; },
-    clear() {
-      alive.value = 0;
-      fresh = true;
+    clear,
+    show(on) {
+      if (on && !group.visible) {
+        clear();
+        last = null;
+      }
+      group.visible = on;
     },
     setDepth(node) {
       behind = node.sample(screenUV); // left alone, a texture is read at the sprite's own uv

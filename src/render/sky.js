@@ -31,6 +31,7 @@ const EXPOSURE = 0.95;
 // Radiance, in the units the sunlight is in.
 const ZENITH = vec3(0.045, 0.14, 0.42), MIDDLE = vec3(0.17, 0.34, 0.68);
 const horizon = new Color(0.5, 0.56, 0.76); // away from the sun
+const PLAIN = vec3(0.42, 0.5, 0.72); // about the panorama's mean
 const HORIZON_AWAY = vec3(horizon.r, horizon.g, horizon.b), HORIZON_SUN = vec3(1.6, 0.98, 0.48);
 const GOLD = vec3(1, 0.6, 0.24);
 const SNOWFIELD = vec3(0.52, 0.54, 0.62); // the ground, as seen by things above it
@@ -85,8 +86,8 @@ function panorama(sun, { disc }) {
   return mix(sky, SNOWFIELD, smoothstep(0.02, -0.06, direction.y));
 }
 
-function bake(renderer, node) {
-  const target = new RenderTarget(WIDTH, HEIGHT, {
+function bake(renderer, node, width = WIDTH, height = HEIGHT) {
+  const target = new RenderTarget(width, height, {
     type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter, wrapS: RepeatWrapping,
   });
   target.texture.mapping = EquirectangularReflectionMapping;
@@ -113,6 +114,8 @@ function bake(renderer, node) {
 //   horizon       Color of the sky low down, away from the sun
 //   haze          a node: the haze's colour towards a world direction node
 //   glare         a uniform: the background is drawn no brighter than this
+//   setPanorama(on)  off swaps the panorama for one plain colour, both as light and as
+//                 background. The sun and the haze stay.
 //   dispose       frees environment and background, once nothing draws with them
 export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   const towards = new Vector3().copy(sunDirection(bearing));
@@ -122,8 +125,10 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   const generator = new PMREMGenerator(renderer);
   const lighting = generator.fromEquirectangular(plain.texture);
   const environment = lighting.texture;
-  generator.dispose();
   plain.dispose();
+  const blank = bake(renderer, PLAIN, 64, 32);
+  const evenly = generator.fromEquirectangular(blank.texture);
+  generator.dispose();
   const picture = bake(renderer, panorama(direction, { disc: true }));
   const background = picture.texture;
   background.name = 'sky';
@@ -139,9 +144,10 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   // 9% at 250m, half by 850m.
   const thickness = exp(away.div(1080).pow(1.6).negate()).oneMinus();
   scene.fogNode = fog(haze(view.div(away)), thickness);
-  scene.environment = environment;
+  const ambient = scene.environmentNode = texture(environment);
   const glare = uniform(DISC * 2);
-  scene.backgroundNode = texture(background, equirectUV(normalWorldGeometry)).rgb.min(glare);
+  const backdrop = texture(background, equirectUV(normalWorldGeometry));
+  scene.backgroundNode = backdrop.rgb.min(glare);
   renderer.toneMapping = AgXToneMapping;
   renderer.toneMappingExposure = EXPOSURE;
 
@@ -151,9 +157,12 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
     horizon,
     haze,
     glare,
+    setPanorama(on) {
+      ambient.value = on ? environment : evenly.texture;
+      backdrop.value = on ? background : blank.texture;
+    },
     dispose() {
-      lighting.dispose();
-      picture.dispose();
+      for (const target of [lighting, picture, evenly, blank]) target.dispose();
     },
   };
 }

@@ -12,11 +12,13 @@ import { createReadout } from './readout.js';
 import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
 import { createDrawnGround } from './render/drawnGround.js';
+import { createEffects, createResolutionScaler } from './render/effects.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
 import { buildLake, reflect } from './render/lake.js';
-import { createMaterials } from './render/materials.js';
-import { createParticles, PRESETS } from './render/particles.js';
+import { createMaterials, materialFlags } from './render/materials.js';
+import { createParticles } from './render/particles.js';
+import { createPost } from './render/post.js';
 import { createRenderer } from './render/renderer.js';
 import { buildScatter, settle, treeOutlines } from './render/scatter.js';
 import { createSky } from './render/sky.js';
@@ -50,16 +52,22 @@ function showMessage(title, text, button) {
 const FLY_SPEED = 30; // m/s
 const SHADOW_LEAD = 50; // metres
 
-// Keeps the canvas and camera at the window's size.
-function fitWindow(renderer, camera) {
-  const resize = () => {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    camera.aspect = window.innerWidth / window.innerHeight;
+// Returns a function that puts the canvas and camera at the window's size. `ratio` is
+// how many pixels to draw for each of the page's. Call it just before drawing: a new
+// canvas is black until something is drawn on it. It returns whether anything changed,
+// and going by the last call's values means a move to another display counts too.
+function createFit(renderer, camera) {
+  let last = '';
+  return ratio => {
+    const { innerWidth: width, innerHeight: height } = window, now = [width, height, ratio].join();
+    if (now === last || !width || !height) return false;
+    last = now;
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(width, height);
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    return true;
   };
-  window.addEventListener('resize', resize);
-  resize();
 }
 
 const stopped = () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload');
@@ -69,9 +77,10 @@ async function startLab(renderer, textures) {
   const { createLab } = await import('./render/lab.js');
   const lab = await createLab(renderer, textures);
   hud.hidden = true;
-  fitWindow(renderer, lab.camera);
+  const fit = createFit(renderer, lab.camera);
   window.__rally.lab = lab;
   return startLoop(() => {}, () => {
+    fit(Math.min(window.devicePixelRatio, 2));
     lab.update();
     renderer.render(lab.scene, lab.camera);
   }, stopped);
@@ -105,7 +114,7 @@ async function buildWorld(stage, terrain, materials, scene, sky) {
   const groundAt = await timed('drawn ground', () => createDrawnGround(ground, terrain));
   reflect(ground);
   scene.add(ground, structures, scatter.group, lake.mesh);
-  return { scatter, structures, lake, colliders, groundAt };
+  return { placements, scatter, structures, lake, colliders, groundAt };
 }
 
 async function startScene(renderer, textures) {
@@ -119,7 +128,7 @@ async function startScene(renderer, textures) {
   renderer.shadowMap.enabled = true;
   applySoftShadow(sun, { taps: 16 });
   const materials = createMaterials(textures, sky.uniforms);
-  const { scatter, structures, lake, colliders, groundAt } = await buildWorld(stage, terrain, materials, scene, sky);
+  const { placements, scatter, structures, lake, colliders, groundAt } = await buildWorld(stage, terrain, materials, scene, sky);
   const view = createCamera(terrain, bridgeRoom(structures.userData.plan));
   const { camera } = view;
 
@@ -132,15 +141,19 @@ async function startScene(renderer, textures) {
   scene.add(ghostCar.group);
   reflect(model.group);
   reflect(ghostCar.group);
+  const storage = createStorage();
+  const effects = createEffects(storage.settings.quality);
+  const { flakes, spray } = effects.settings;
   const tracks = createTracks(terrain, { groundAt, materials });
   const spot = {};
   const particles = createParticles(renderer, {
-    ...PRESETS.medium, sky, surfaceAt: terrain.surface, bridge: structures.userData.plan.bridge,
+    flakes, spray, sky, surfaceAt: terrain.surface, bridge: structures.userData.plan.bridge,
     heightAt: (x, z) => groundAt(x, z, spot).y,
   });
   scene.add(tracks.mesh, particles.group);
+  const post = createPost(renderer, scene, camera, sun);
+  particles.setDepth(post.depth);
   const race = createRace(stage, terrain);
-  const storage = createStorage();
   const readout = createReadout(hud);
   let recorder, rival;
   let result = null; // what became of a finished run
@@ -152,6 +165,7 @@ async function startScene(renderer, textures) {
     copyState(car.state, before);
     view.snap();
     tracks.lift();
+    post.cut();
   };
 
   // Puts the run back to the countdown. The world stays as it is.
@@ -193,7 +207,11 @@ async function startScene(renderer, textures) {
     race.pause();
     input.clear();
   });
-  input.onAction('camera', () => view.cycle());
+  input.onAction('camera', () => {
+    view.cycle();
+    post.cut();
+  });
+  input.onAction('effect', key => effects.toggle(key));
 
   // Looking away pauses. Only the pause button resumes.
   const lookAway = () => {
@@ -247,18 +265,67 @@ async function startScene(renderer, textures) {
   };
   let windTime = null; // seconds, or null to follow the clock
   window.__rally.holdWind = seconds => { windTime = seconds; };
-  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, tracks });
+  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, tracks, effects, post });
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;
-    if (fly) s = previous = at;
-    else putCar(at);
+    if (!fly) return putCar(at);
+    s = previous = at;
+    post.cut();
   };
   // {throttle, brake, steer, handbrake}, any left out being 0, or null for the player.
   window.__rally.setInput = next => {
     scripted = next && { throttle: 0, brake: 0, steer: 0, handbrake: 0, ...next };
   };
 
-  fitWindow(renderer, camera);
+  // Puts the effects as they are set.
+  const scaler = window.__rally.scaler = createResolutionScaler();
+  const apply = settings => {
+    materialFlags.noise.value = settings.noise ? 1 : 0;
+    materialFlags.normal.value = settings.normals ? 1 : 0;
+    materialFlags.roughness.value = settings.roughness ? 1 : 0;
+    materialFlags.ao.value = settings.ao ? 1 : 0;
+    materialFlags.sss.value = settings.scattering ? 1 : 0;
+    sky.setPanorama(settings.sky);
+    applySoftShadow(sun, { taps: settings.shadowTaps, soft: settings.softShadows });
+    lake.setReflection(settings.reflection, settings.reflectionScale);
+    particles.show(settings.particles);
+    particles.setCounts(settings.flakes, settings.spray);
+    post.rebuild(settings);
+    scaler.reset();
+  };
+  apply(effects.settings);
+  effects.onChange(apply);
+
+  // Draws what the camera sees. `dt` is the seconds since the frame before, and
+  // `flow` the seconds that snow has moved in, which is none while paused.
+  const fit = createFit(renderer, camera);
+  const draw = (dt, flow, seconds) => {
+    if (fit(Math.min(window.devicePixelRatio, effects.settings.maxPixelRatio) * scaler.scale)) post.resize();
+    aimShadow();
+    lake.update(camera);
+    scatter.update(camera, { sun, seconds, reflecting: lake.reflecting });
+    structures.update(camera.position);
+    particles.update(flow, camera, shown);
+    post.render(dt);
+  };
+
+  // Shaders are made when something first shows, which would stop the game for a moment at
+  // the lake, the hamlet or the first fence. So look at one of everything now, behind the
+  // loading screen, with the car in the picture, since the ice mirrors it.
+  const stops = Object.values(stage.features).flatMap(([from, to]) => [from - 40, (from + to) / 2]);
+  for (const [first] of Object.values(placements)) if (first) stops.push(terrain.nearest(first.x, first.z).s - 20);
+  const { position } = model.group, home = position.clone();
+  for (const at of stops) {
+    place(Math.max(9, at));
+    position.copy(terrain.at(Math.max(9, at)));
+    renderer.updateFrame();
+    draw(STEP, 0, 0);
+    await breathe();
+  }
+  position.copy(home);
+  particles.clear();
+  view.snap();
+  post.cut();
 
   let lastFrame = performance.now();
 
@@ -267,7 +334,10 @@ async function startScene(renderer, textures) {
       if (fly) {
         previous = s;
         s += FLY_SPEED * dt;
-        if (s > stage.length) s = previous = 0;
+        if (s > stage.length) {
+          s = previous = 0;
+          post.cut();
+        }
         return;
       }
       const player = input.read(); // paused or not: it notices gamepad buttons
@@ -286,6 +356,7 @@ async function startScene(renderer, textures) {
     alpha => {
       const now = performance.now();
       const frameTime = Math.min((now - lastFrame) / 1000, MAX_FRAME);
+      scaler.sample(now - lastFrame, now);
       lastFrame = now;
       interpolateState(before, car.state, alpha, shown);
       model.sync(shown);
@@ -297,12 +368,7 @@ async function startScene(renderer, textures) {
         readout(race, rival, result?.note);
         tracks.push(shown);
       }
-      aimShadow();
-      lake.update(camera);
-      scatter.update(camera, { sun, seconds: windTime ?? now / 1000, reflecting: lake.reflecting });
-      structures.update(camera.position);
-      particles.update(race.phase === 'paused' ? 0 : frameTime, camera, shown);
-      renderer.render(scene, camera);
+      draw(frameTime, race.phase === 'paused' ? 0 : frameTime, windTime ?? now / 1000);
     },
     stopped,
   );

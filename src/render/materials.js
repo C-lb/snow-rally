@@ -18,7 +18,7 @@ import {
   Vector2,
 } from 'three/webgpu';
 import {
-  BRDF_GGX, BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, context, cos, diffuseColor, exp2,
+  BRDF_GGX, BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, cos, diffuseColor, exp2,
   float, floor, fract, frontFacing, int, interleavedGradientNoise, ivec2, lightShadowMatrix, lightTargetDirection, log2,
   materialColor, max, min, mix, normalView, normalWorldGeometry, positionGeometry, positionLocal, positionPrevious,
   positionView, positionViewDirection, positionWorld, reference, referenceAttribute, screenCoordinate, sign, sin, smoothstep,
@@ -782,20 +782,15 @@ function createTree(textures, sun, air, light, fade = null) {
       .or(wood.greaterThan(0.5)).or(open.lessThan(0.2));
     return cutOut(material, fade === 'near' ? kept.and(grain.greaterThanEqual(simple)) : kept);
   } else if (fade === 'far') {
-    material.maskNode = grain.lessThan(simple).and(grain.greaterThanEqual(smoothstep(...FADE.end, away)));
+    return cutOut(material, grain.lessThan(simple).and(grain.greaterThanEqual(smoothstep(...FADE.end, away))));
   }
   return material;
 }
 
 // Shapes that are cut out pixel by pixel hide nothing until their shader has run, and
-// boughs lie many deep. So these are drawn twice: `material.first` leaves only their
-// depth, for next to nothing, and then what is in front is shaded, once.
-function cutOut(material, kept) {
-  const same = context({ invariant: true }); // or the two would differ by a hair
-  const first = new MeshBasicNodeMaterial({ name: `${material.name} depth`, side: material.side, colorWrite: false });
-  Object.assign(first, { positionNode: material.positionNode, maskNode: kept, contextNode: same });
-  return Object.assign(material, { first, contextNode: same, depthFunc: EqualDepth, depthWrite: false });
-}
+// boughs lie many deep. So only the pre-pass in post.js cuts, by `cutNode`, and then
+// what it left in front is shaded, once. Without that pass these don't show at all.
+const cutOut = (material, cutNode) => Object.assign(material, { cutNode, depthFunc: EqualDepth, depthWrite: false });
 
 // Solids cast shadows from their far sides, and nothing within 5cm behind a caster
 // counts as shaded, which would leave a lit gap along the foot of a wall. This moves
@@ -926,7 +921,8 @@ function createGhost() {
   return {
     haze: tint(0x9fd4ff),
     shade: tint(0x2b5c8f),
-    depth: new MeshBasicNodeMaterial({ transparent: true, colorWrite: false }),
+    // It can be seen through, but the pre-pass still has to know how it moves.
+    depth: Object.assign(new MeshBasicNodeMaterial({ transparent: true, colorWrite: false }), { moves: true }),
   };
 }
 
