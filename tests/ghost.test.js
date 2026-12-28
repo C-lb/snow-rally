@@ -3,7 +3,7 @@ import { createCar } from '../src/game/car.js';
 import { createColliders } from '../src/game/colliders.js';
 import { createRecorder, parseGhost, sampleGhost } from '../src/game/ghost.js';
 import { createRace, START_S } from '../src/game/race.js';
-import { createStage } from '../src/game/stage.js';
+import { createStage, normaliseCode } from '../src/game/stage.js';
 import { createStorage } from '../src/game/storage.js';
 import { createTerrain } from '../src/game/terrain.js';
 import { createDriver } from './driver.js';
@@ -157,6 +157,15 @@ describe('parseGhost', () => {
     rejects(text().replace('"penalty":0', '"penalty":1e999'));
   });
 
+  test('strips control characters from a name', () => {
+    const result = parseGhost(JSON.stringify({ ...ghost(), name: 'Ann\r\nBo\t\u0007\u0085' }));
+    expect(result.ghost.name).toBe('AnnBo');
+  });
+
+  test('rejects a name that is only control characters', () => {
+    rejects(JSON.stringify({ ...ghost(), name: '\u0000\n\u009f' }));
+  });
+
   test('takes a 24 character name of emoji', () => {
     expect(parseGhost(JSON.stringify(ghost({ name: '🚗'.repeat(24) }))).ok).toBe(true);
   });
@@ -170,9 +179,9 @@ describe('storage', () => {
     const backend = fake();
     const storage = createStorage(backend);
     expect(storage.getBest('pinewood')).toBeNull();
-    expect(storage.saveBest(slow)).toBe(true);
-    expect(storage.saveBest(fast)).toBe(true);
-    expect(storage.saveBest(slow)).toBe(false);
+    expect(storage.saveBest(slow)).toBe('saved');
+    expect(storage.saveBest(fast)).toBe('saved');
+    expect(storage.saveBest(slow)).toBe('slower');
     expect(createStorage(backend).getBest('pinewood')).toEqual(fast);
     expect(storage.getBest('long lake')).toBeNull();
   });
@@ -180,7 +189,7 @@ describe('storage', () => {
   test('ranks on time plus penalty', () => {
     const storage = createStorage(fake());
     storage.saveBest(ghost({ time: 3 }));
-    expect(storage.saveBest(ghost({ time: 2, penalty: 3 }))).toBe(false);
+    expect(storage.saveBest(ghost({ time: 2, penalty: 3 }))).toBe('slower');
     expect(storage.getBest('pinewood').time).toBe(3);
     storage.saveBest(ghost({ time: 2.5 }));
     expect(storage.getBest('pinewood').time).toBe(2.5);
@@ -190,10 +199,10 @@ describe('storage', () => {
     const storage = createStorage(fake());
     storage.saveBest(slow);
     const friend = ghost({ time: 1, name: 'Bo' });
-    expect(storage.saveImport(friend)).toBe(true);
+    expect(storage.saveImport(friend)).toBe('saved');
     expect(storage.getBest('pinewood')).toEqual(slow);
     expect(storage.getImport('pinewood')).toEqual(friend);
-    expect(storage.saveImport(slow)).toBe(true); // a newer import replaces, faster or not
+    expect(storage.saveImport(slow)).toBe('saved'); // a newer import replaces, faster or not
     expect(storage.getImport('pinewood')).toEqual(slow);
   });
 
@@ -210,8 +219,8 @@ describe('storage', () => {
 
   test('says when it could not save, and still has the run until reload', () => {
     const storage = createStorage(fake({ fail: { set: true } }));
-    expect(storage.saveBest(fast)).toBe(false);
-    expect(storage.saveImport(slow)).toBe(false);
+    expect(storage.saveBest(fast)).toBe('failed');
+    expect(storage.saveImport(slow)).toBe('failed');
     expect(storage.getBest('pinewood')).toEqual(fast);
     expect(storage.getImport('pinewood')).toEqual(slow);
     storage.settings.muted = true;
@@ -245,8 +254,51 @@ describe('storage', () => {
     for (const junk of ['{', 'null', '{"v":1}', JSON.stringify({ ...fast, code: 'long lake' })]) {
       backend.items.set(key, junk);
       expect(createStorage(backend).getBest('pinewood')).toBeNull();
-      expect(createStorage(backend).saveBest(slow)).toBe(true);
+      expect(createStorage(backend).saveBest(slow)).toBe('saved');
     }
+  });
+
+  test('keeps control characters out of the driver name', () => {
+    const { settings } = createStorage(fake());
+    settings.name = 'Ann\nBo\u0007';
+    expect(settings.name).toBe('AnnBo');
+  });
+
+  // The race adds up its time step by step, and the ghost rounds it.
+  test('a run that ties the best is slower, whichever way the time rounds', () => {
+    let time = 0;
+    for (let step = 1; step <= 600; step++) {
+      time += DT;
+      if (step < 120) continue;
+      for (const penalty of [0, 3]) {
+        const storage = createStorage(fake());
+        const run = () => ghost({ time, penalty });
+        expect(storage.saveBest(run()), `${step} steps`).toBe('saved');
+        expect(storage.saveBest(run()), `${step} steps again`).toBe('slower');
+      }
+    }
+  });
+
+  // Runs that finish() will make but parseGhost will not read.
+  const unreadable = [
+    ['an hour and more of driving', () => ghost({ time: 3601 })],
+    ['over an hour of penalties', () => ghost({ penalty: 3603 })],
+    ['a stage code piled with accents', () => ghost({ code: normaliseCode(`a${'\u0301'.repeat(600)}`) })],
+  ];
+
+  test.each(unreadable)('saveBest reports %s as failed and leaves the best alone', (_, make) => {
+    const backend = fake();
+    const storage = createStorage(backend);
+    const run = make();
+    expect(parseGhost(JSON.stringify(run)).ok).toBe(false);
+    expect(storage.saveBest(run)).toBe('failed');
+    expect(backend.items.size).toBe(0);
+  });
+
+  test.each(unreadable)('saveImport reports %s as failed and writes nothing', (_, make) => {
+    const backend = fake();
+    expect(createStorage(backend).saveImport(make())).toBe('failed');
+    expect(backend.items.size).toBe(0);
   });
 
   test('has settings with safe defaults', () => {
@@ -293,7 +345,7 @@ test('a scripted run finishes, saves, reloads and replays within 5cm', () => {
   const { time, penalty, sectors } = race;
   const backend = fake();
   const made = recorder.finish({ code: stage.code, name: 'Test', time, penalty, sectors });
-  expect(createStorage(backend).saveBest(made)).toBe(true);
+  expect(createStorage(backend).saveBest(made)).toBe('saved');
 
   const [stored] = backend.items.values();
   expect(stored.length).toBeLessThan(250 * 1024 * Math.max(1, time / 180));

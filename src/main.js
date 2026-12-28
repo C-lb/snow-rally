@@ -92,10 +92,9 @@ function startScene(renderer) {
     const { time, penalty, sectors } = race;
     const name = storage.settings.name;
     const ghost = recorder.finish({ code: stage.code, name, time, penalty, sectors });
-    const best = storage.getBest(stage.code);
-    const better = !best || time + penalty < best.time + best.penalty;
-    const saved = storage.saveBest(ghost);
-    const note = !better ? '' : saved ? 'New best' : 'New best, but it could not be saved.';
+    const note = {
+      saved: 'New best', failed: 'New best, but it could not be saved.', slower: '',
+    }[storage.saveBest(ghost)];
     result = { ghost, note };
   };
 
@@ -144,16 +143,17 @@ function startScene(renderer) {
   };
   window.__rally.storage = storage;
   window.__rally.ghostCar = ghostCar;
-  // Imports a ghost, as text or an object, and restarts against it.
+  // Imports a ghost, as text or an object, and restarts against it. saved is false
+  // if it will be gone after a reload.
   window.__rally.loadGhost = file => {
     const parsed = parseGhost(typeof file === 'string' ? file : JSON.stringify(file));
     if (!parsed.ok) return parsed;
     const { code } = parsed.ghost;
     if (code !== stage.code) return { ok: false, code, error: `This ghost is for the stage "${code}".` };
-    storage.saveImport(parsed.ghost);
+    const saved = storage.saveImport(parsed.ghost) === 'saved';
     storage.settings.rival = 'import';
     restart();
-    return { ok: true, code };
+    return { ok: true, code, saved };
   };
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;

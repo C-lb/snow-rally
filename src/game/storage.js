@@ -1,14 +1,15 @@
 // Best runs, imported ghosts and settings, kept in localStorage.
 //
 // Storage may be missing, blocked, full or hold rubbish. Nothing here throws for
-// any of that: a save that didn't stick returns false, and what it was given is
-// still here until the page is closed.
+// any of that: a save that didn't stick returns 'failed', and what it was given
+// is still here until the page is closed. A ghost parseGhost wouldn't read back
+// is 'failed' too, and is not kept at all.
 //
 //   const storage = createStorage();
 //   storage.getBest(code)        a ghost or null
-//   storage.saveBest(ghost)      true if it is the new best and was saved
+//   storage.saveBest(ghost)      'saved' as the new best, 'slower' (a tie is), or 'failed'
 //   storage.getImport(code)      the imported ghost for a stage, or null
-//   storage.saveImport(ghost)    true if saved; replaces any earlier import
+//   storage.saveImport(ghost)    'saved' or 'failed'; replaces any earlier import
 //   storage.getRival(code)       the ghost settings.rival asks for, or null
 //   storage.settings             {name, quality, muted, rival}; assign to change
 
@@ -59,13 +60,18 @@ export function createStorage(backend = browserStorage()) {
   const getImport = code => load(`import:${code}`, code);
   const total = ghost => ghost.time + ghost.penalty;
 
-  function saveBest(ghost) {
-    const best = getBest(ghost.code);
-    if (best && total(best) <= total(ghost)) return false;
-    return write(`best:${ghost.code}`, JSON.stringify(ghost));
+  function save(key, ghost) {
+    const text = JSON.stringify(ghost);
+    return parseGhost(text).ok && write(key, text) ? 'saved' : 'failed';
   }
 
-  const saveImport = ghost => write(`import:${ghost.code}`, JSON.stringify(ghost));
+  function saveBest(ghost) {
+    const best = getBest(ghost.code);
+    if (best && total(best) <= total(ghost)) return 'slower';
+    return save(`best:${ghost.code}`, ghost);
+  }
+
+  const saveImport = ghost => save(`import:${ghost.code}`, ghost);
 
   const values = { name: 'Driver', quality: 'medium', muted: false, rival: 'best' };
   // What each setting becomes when given `value`, or undefined to leave it.

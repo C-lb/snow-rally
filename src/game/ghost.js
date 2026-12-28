@@ -20,9 +20,11 @@ const EPSILON = 1e-6;
 const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places + 0; // + 0 turns -0 into 0
 const countFor = time => Math.max(1, Math.ceil(time * RATE - EPSILON) + 1);
 
-// A name as it is kept: trimmed, at most 24 characters. '' if nothing is left.
+// A name as it is kept: no control characters, trimmed, at most 24 characters.
+// '' if nothing is left.
 export function cleanName(name) {
-  return typeof name === 'string' ? Array.from(name.trim()).slice(0, NAME_MAX).join('').trim() : '';
+  if (typeof name !== 'string') return '';
+  return Array.from(name.replace(/\p{Cc}/gu, '').trim()).slice(0, NAME_MAX).join('').trim();
 }
 
 // Call push(race.time, car.state) every fixed step from the countdown to the
@@ -96,7 +98,7 @@ export function parseGhost(text) {
 
   const { code, name, time, penalty, sectors, samples } = data;
   if (typeof code !== 'string' || code.length > CODE_MAX || normaliseCode(code) !== code) return damaged();
-  if (typeof name !== 'string' || !name.trim() || Array.from(name).length > NAME_MAX) return damaged();
+  if (!cleanName(name) || Array.from(name).length > NAME_MAX) return damaged();
   if (!number(time, 0, TIME_MAX) || !number(penalty, 0, TIME_MAX)) return damaged();
   if (!Array.isArray(sectors) || sectors.length !== 4) return damaged();
   if (!sectors.every((s, i) => number(s, i ? sectors[i - 1] : 0, TIME_MAX * 2))) return damaged();
@@ -108,7 +110,7 @@ export function parseGhost(text) {
   return {
     ok: true,
     ghost: {
-      v: 1, code, name, time, penalty, sectors: [...sectors], samples: samples.map(s => [...s]),
+      v: 1, code, name: cleanName(name), time, penalty, sectors: [...sectors], samples: samples.map(s => [...s]),
     },
   };
 }
