@@ -53,12 +53,14 @@ Three.js 0.188.0 ships nodes for AO, light shafts, motion blur, bloom, LUT gradi
 
 ## The game
 
-- **Stage:** point to point, 3.2km, 7m wide road. Forest start, a frozen lake crossing at 45 to 58% of the distance, a covered bridge at about 75%, a cabin hamlet before the finish.
+- **Stage:** point to point, 3.2km, 7m wide road. Forest start, a frozen lake crossing at 45 to 58% of the distance (a flat sheet of ice reaching about 90m either side of the road), a covered bridge at about 75%, a cabin hamlet before the finish.
 - **Stages offered:** three named presets (Pinewood, Long Lake, Night Crow) plus a text field for any stage code of 1 to 24 characters.
 - **Start:** 3-second countdown; throttle is ignored until it ends.
 - **Timing:** four equal sectors. Crossing each one shows the split against your best.
 - **Recovery:** R puts the car back on the road centre at its last progress, stopped, for a 3 second penalty. It triggers by itself after 3 seconds spent more than 25m from the road or upside down.
-- **Ghost:** your best run drives alongside as a translucent car with no collision. Export it as a `.rally.json` file; import a friend's to race it.
+- **Ghost:** your best run drives alongside as a translucent car with no collision. Export it as a `.rally.json` file; import a friend's to race it. One rival drives at a time, picked in the menu: your best, the imported ghost, or none. Splits compare against that rival. An import is stored separately and never replaces your best.
+- **Name:** a driver name field in the menu (1 to 24 characters, default "Driver"), saved and written into exported ghosts.
+- **Penalties:** the official time is driving time plus penalties. Bests rank on it, and splits include penalties so far.
 - **Pace notes:** an arrow and a number from 1 (hairpin) to 6 (flat out), shown about 3 seconds ahead.
 - **Cameras:** chase (default) and bonnet, on C.
 - **Sound:** engine, tyre slide and wind, synthesised with WebAudio. Off with M.
@@ -88,7 +90,7 @@ Low golden sun at 9 degrees elevation, cold blue shadows, warm light on snow. Li
 | 5 | HDRI sky | Lighting and reflections everywhere | Sky and clouds baked to a half-float equirectangular map, then PMREM (pre-blurred copies used for rough reflections) |
 | 6 | Soft shadows | Tree shadows sharpening towards the trunk | Custom PCSS filter: the blur widens with distance from the caster |
 | 7 | Planar reflection | Frozen lake | `reflector()` at half resolution, blurred and distorted by ice normals |
-| 8 | Subsurface scattering | Backlit snowbanks and snow caps glow | `MeshSSSNodeMaterial` on banks and caps; cheap wrap term on open ground |
+| 8 | Subsurface scattering | Backlit snowbanks and snow caps glow | `MeshSSSNodeMaterial` on banks and caps, sampling shadow from a point 1.2m towards the sun so a bank's own shadow doesn't cancel its glow; cheap wrap term on open ground |
 | 9 | Particles | Falling snow, wheel spray, exhaust | Compute shaders: 60,000 flakes and 12,000 spray on High |
 | 0 | Volumetric lighting | Shafts between the pines | `godrays()` at half resolution |
 | - | Motion blur | Road edges at speed, not the car | Velocity buffer, `motionBlur()`, 8 to 16 samples |
@@ -104,7 +106,7 @@ Pines (3 variants), dead trees, rocks (3 variants), grass tufts, marker poles an
 
 - **One shadow map that follows the car**, 2048px over 140m. Light shafts read the light's own shadow matrix, so cascaded shadows would break them. Distant trees get a baked blob of darkness on the ground instead.
 - **The car uses positions, not inputs, for ghosts**, so a small physics difference between machines can't send a ghost into a tree.
-- **Frame order:** scene (colour, normal, velocity) > AO > light shafts > TRAA > motion blur > bloom > grade.
+- **Frame order:** opaque pre-pass (depth, normal, velocity) > AO > scene colour, with AO applied to ambient light through `builtinAOContext` > light shafts > TRAA > motion blur > bloom > grade.
 - **Physics** runs at a fixed 120Hz, rendering interpolates.
 
 ### Quality presets
@@ -245,9 +247,9 @@ test('notes are in order and every bend tighter than 60m radius has one', () => 
 - Consumes: `createStage`, noise functions.
 - Produces: `createTerrain(stage): {height(x, z), normal(x, z): [x, y, z], surface(x, z): 'snow'|'powder'|'ice'|'timber', nearest(x, z): {s, lateral, index}}`; `buildGround(stage, terrain): THREE.Group` with meshes named `terrain`, `road`, `bankL`, `bankR`.
 
-Terrain blends into road height between 3.5m and 14m from the centre line. Banks are 0.6m high, absent on the lake and bridge. `nearest` uses a 20m spatial grid.
+Terrain blends into road height between 3.5m and 14m from the centre line. The lake overrides this: every point whose nearest road position is in the lake range and whose lateral distance is under a noisy shoreline (about 90m, tapering at both ends) sits at exactly the lake height, and `surface` is `ice` there, including on the road. Shores rise from that edge. Banks are 0.6m high, absent on the lake and bridge. `nearest` uses a 20m spatial grid.
 
-- [ ] Write failing tests: height at every 50th road point is within 0.02m of the road; `surface` returns `ice` mid-lake, `timber` on the bridge, `snow` at the centre line and `powder` 6m to the side; `nearest` matches a brute-force search for 200 seeded points; 10,000 `height` calls take under 50ms.
+- [ ] Write failing tests: height at every 50th road point is within 0.02m of the road; `surface` returns `ice` mid-lake at 0m and 40m lateral, and both have exactly equal height; `timber` on the bridge, `snow` at the centre line and `powder` 6m to the side; `nearest` matches a brute-force search for 200 seeded points; 10,000 `height` calls take under 50ms.
 - [ ] Run, see them fail, implement, see them pass.
 - [ ] Verify in Chrome with a fly camera along the stage: no gaps between chunks, road never buried. Commit.
 
@@ -279,11 +281,11 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 - Produces:
   - `createRace(stage): {phase: 'countdown'|'running'|'paused'|'finished', time, penalty, sectors, progress, update(carState, dt), recover(), pause(), resume(), restart()}`
   - `createRecorder(): {push(time, state), finish(meta): Ghost}` at 20 samples per second
-  - `Ghost = {v: 1, code, name, time, sectors: number[4], samples: number[][]}`, sample = `[x, y, z, heading, pitch, roll]`
+  - `Ghost = {v: 1, code, name, time, penalty, sectors: number[4], samples: number[][]}` (`time` is driving time without penalties; `sectors` are cumulative and include penalties), sample = `[x, y, z, heading, pitch, roll]`
   - `sampleGhost(ghost, time): state`, `parseGhost(text): {ok: true, ghost} | {ok: false, error}`
-  - `storage.getBest(code)`, `storage.saveBest(ghost): boolean`, `storage.settings`
+  - `storage.getBest(code)`, `storage.saveBest(ghost): boolean`, `storage.getImport(code)`, `storage.saveImport(ghost): boolean`, `storage.settings`
 
-- [ ] Write failing tests: throttle has no effect in countdown; progress can't jump more than 60m in one update, so cutting across the map can't skip sectors; recovery adds 3s; recovery triggers after 3s at 26m from the road and not at 24m; pausing adds no time; ghost serialise and parse round-trips; `parseGhost` rejects invalid JSON, files over 5MB, wrong version, NaN, sample count not matching time, and names over 24 characters; `sampleGhost` interpolates heading across the ±π seam; `saveBest` returns false when `localStorage.setItem` throws; a slower run doesn't replace a best.
+- [ ] Write failing tests: throttle has no effect in countdown; progress can't jump more than 60m in one update, so cutting across the map can't skip sectors; recovery adds 3s; recovery triggers after 3s at 26m from the road and not at 24m; pausing adds no time; ghost serialise and parse round-trips; `parseGhost` rejects invalid JSON, files over 5MB, wrong version, NaN, sample count not matching time, and names over 24 characters; `sampleGhost` interpolates heading across the ±π seam; `saveBest` returns false when `localStorage.setItem` throws; a slower run doesn't replace a best, comparing `time + penalty`; a ghost with a penalty round-trips through `parseGhost`; saving an import leaves the best untouched.
 - [ ] Run, see them fail, implement, see them pass.
 - [ ] In `main.js`, pause and call `input.clear()` on `blur` and `visibilitychange`. Verify by switching tabs mid-run. Commit.
 
@@ -295,7 +297,7 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 - Produces: `await generateTextures(renderer): {snow, packedSnow, ice, timber, bark, stone, roofing, paintedMetal}`, each `{color, normal, orm}` (`orm`: occlusion, roughness, metalness in r, g, b) at 1024px, tiling, with mipmaps; `createMaterials(textures, sun): {ground, road, bank, snowCap, ice, timber, bark, foliage, stone, roofing, paintedMetal, carPaint, glass, ghost}`; `materialFlags: {noise, normal, roughness, ao, sss}` uniforms, 0 or 1.
 
 - [ ] Generate each set by rendering a height function to a texture, then deriving normals from it. Colour maps are sRGB; the others are linear.
-- [ ] Banks and snow caps use `MeshSSSNodeMaterial` with a pale blue-white thickness colour. Ground uses a wrap term. Add sparse snow sparkle that depends on the view angle.
+- [ ] Banks and snow caps use `MeshSSSNodeMaterial` with a pale blue-white thickness colour. Set `receivedShadowPositionNode` to the world position moved 1.2m towards the sun. Ground uses a wrap term. Add sparse snow sparkle that depends on the view angle.
 - [ ] Structure materials blend in snow where the world normal's y is above 0.6, with a noisy edge.
 - [ ] Verify with `?lab`, a page showing a sphere and plane per material: no visible seams at 4x tiling, each flag visibly changes the result, backlit bank glows. Commit.
 
@@ -308,7 +310,7 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 
 - [ ] Bake atmosphere, fbm clouds and a sun disc brighter than 50 into a 2048x1024 half-float equirectangular target; run it through `PMREMGenerator.fromEquirectangular`. Exclude the disc from the PMREM input, since the directional light already supplies it.
 - [ ] PCSS through the light's shadow filter node: search for blockers, estimate the penumbra, then filter on a rotated Vogel disk. Snap the shadow camera to whole texels so shadows don't crawl.
-- [ ] Verify: a pole's shadow is sharp at its base and soft at its tip; shadows are steady while driving; metal reflects the sky. Commit.
+- [ ] Verify: a pole's shadow is sharp at its base and soft at its tip; shadows are steady while driving; metal reflects the sky; banks with the sun behind them still glow with shadows on, and don't glow in full tree shade. Commit.
 
 ### Task 8: Instanced scenery and structures
 
@@ -319,8 +321,8 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 
 - [ ] Write failing tests: same code gives the same placements; nothing solid within 5m of the centre line or on the lake; at least 6,000 pines on every preset; every pine and rock within 20m of the road has a collider.
 - [ ] Run, see them fail, implement, see them pass.
-- [ ] One `InstancedMesh` per kind, variant and 100m chunk, with two detail levels that cross-fade by dithering. Wind sway in the vertex shader, included in the velocity output.
-- [ ] Verify: under 400 draw calls at any point on the stage; the covered bridge is drivable; no popping at 120m. Commit.
+- [ ] One `InstancedMesh` per kind, variant and 100m chunk (tree chunks beyond 240m merge into 200m chunks; rocks, grass, poles and posts stop drawing at 80m; nothing draws beyond 600m), with two detail levels that cross-fade by dithering. Wind sway in the vertex shader, included in the velocity output.
+- [ ] Verify: under 400 draw calls in the main colour pass and under 1,200 across all passes in a frame, at any point on the stage; the covered bridge is drivable; no popping at 120m. Commit.
 
 ### Task 9: Frozen lake
 
@@ -354,7 +356,7 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 
 - [ ] Write failing tests for the pure parts: 12 effects with unique keys matching the table; presets match the table exactly; the scaler drops one step after sustained 20ms frames, never goes outside 0.6 to 1.0, changes at most once per 2s, and doesn't oscillate at a steady 16.5ms.
 - [ ] Run, see them fail, implement, see them pass.
-- [ ] Build the chain in the order given in the design. AO affects ambient light only. A toggle that removes a pass rebuilds the chain, so it stops costing time. Particles don't write velocity.
+- [ ] Build the chain in the order given in the design. AO goes in through `scenePass.contextNode = builtinAOContext(...)`, so it affects ambient light only. The pre-pass always runs, because motion blur and TRAA need its velocity. A toggle that removes a pass rebuilds the chain, so it stops costing time. Particles don't write velocity.
 - [ ] Verify: screenshot every effect on and off from the same `teleport` position and confirm each pair visibly differs; the car stays sharp at speed while road edges blur; resizing and dragging between displays leaves no stretched frame. Commit.
 
 ### Task 12: Interface, pace notes and sound
@@ -366,7 +368,7 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 - Produces: `createHud({race, car, effects}): {update(), setVisible(bool)}`; `createAudio(): {resume(), update(carState), setMuted(bool)}`.
 
 - [ ] Load `anti-vibecode` and `plain-prose` before writing any interface.
-- [ ] Menu: stage picker with best times, code field, quality, ghost import, Start. HUD: speed, time, split, pace note, progress. Toggle keys show the effect's name and state for 1.5s. Pause: resume, restart, effects list, quit. Results: time, splits, best, Retry (focused, so Enter restarts), Export ghost.
+- [ ] Menu: stage picker with best times, code field, driver name, rival picker, quality, ghost import, Start. HUD: speed, time, split, pace note, progress. Toggle keys show the effect's name and state for 1.5s. Pause: resume, restart, effects list, quit. Results: time, splits, best, Retry (focused, so Enter restarts), Export ghost.
 - [ ] Render names from ghost files with `textContent`, never as HTML.
 - [ ] Audio starts only after the first key or click.
 - [ ] Verify the whole loop by keyboard alone: menu, run, finish, retry, export, import that file, race it. Commit.
