@@ -13,6 +13,7 @@ import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
+import { buildLake, reflect } from './render/lake.js';
 import { createMaterials } from './render/materials.js';
 import { createRenderer } from './render/renderer.js';
 import { buildScatter, settle, treeOutlines } from './render/scatter.js';
@@ -78,7 +79,7 @@ const breathe = () => new Promise(resolve => setTimeout(resolve));
 
 // The ground and all that stands on it. How long each part took, in milliseconds, is
 // left in window.__rally.loadTimes.
-async function buildWorld(stage, terrain, materials, scene) {
+async function buildWorld(stage, terrain, materials, scene, sky) {
   const times = window.__rally.loadTimes = {};
   const timed = async (name, work) => {
     const start = performance.now();
@@ -96,9 +97,11 @@ async function buildWorld(stage, terrain, materials, scene) {
   });
   const structures = await timed('structures', () => buildStructures(stage, terrain, materials, colliders));
   await timed('tree shade', () => materials.groundLight.bake(treeOutlines(placements), structures.userData.lamps));
-  const scatter = await timed('scatter', () => buildScatter(placements, materials));
-  scene.add(ground, structures, scatter.group);
-  return { scatter, structures, colliders };
+  const lake = await timed('lake', () => buildLake(stage, terrain, materials, ground, sky));
+  const scatter = await timed('scatter', () => buildScatter(placements, materials, lake.mirrors));
+  reflect(ground);
+  scene.add(ground, structures, scatter.group, lake.mesh);
+  return { scatter, structures, lake, colliders };
 }
 
 async function startScene(renderer, textures) {
@@ -112,7 +115,7 @@ async function startScene(renderer, textures) {
   renderer.shadowMap.enabled = true;
   applySoftShadow(sun, { taps: 16 });
   const materials = createMaterials(textures, sky.uniforms);
-  const { scatter, structures, colliders } = await buildWorld(stage, terrain, materials, scene);
+  const { scatter, structures, lake, colliders } = await buildWorld(stage, terrain, materials, scene, sky);
   const view = createCamera(terrain, bridgeRoom(structures.userData.plan));
   const { camera } = view;
 
@@ -123,6 +126,8 @@ async function startScene(renderer, textures) {
   const shown = createState();
   const ghostCar = createGhostCar(materials);
   scene.add(ghostCar.group);
+  reflect(model.group);
+  reflect(ghostCar.group);
   const race = createRace(stage, terrain);
   const storage = createStorage();
   const readout = createReadout(hud);
@@ -228,7 +233,7 @@ async function startScene(renderer, textures) {
   };
   let windTime = null; // seconds, or null to follow the clock
   window.__rally.holdWind = seconds => { windTime = seconds; };
-  Object.assign(window.__rally, { scene, camera, materials, scatter, structures });
+  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake });
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;
     if (fly) s = previous = at;
@@ -278,7 +283,8 @@ async function startScene(renderer, textures) {
         readout(race, rival, result?.note);
       }
       aimShadow();
-      scatter.update(camera, { sun, seconds: windTime ?? now / 1000 });
+      lake.update(camera);
+      scatter.update(camera, { sun, seconds: windTime ?? now / 1000, reflecting: lake.reflecting });
       structures.update(camera.position);
       renderer.render(scene, camera);
     },

@@ -1,6 +1,7 @@
 import { DirectionalLight, PerspectiveCamera, Vector3 } from 'three/webgpu';
 import { describe, expect, test } from 'vitest';
 import { applySoftShadow, followShadow } from '../src/render/softShadow.js';
+import { REFLECTED_LAYER } from '../src/render/lake.js';
 import { buildScatter } from '../src/render/scatter.js';
 import { sunDirection } from '../src/render/sunPath.js';
 import { fakeMaterials } from './fakeMaterials.js';
@@ -188,5 +189,43 @@ describe('the scenery that is drawn', () => {
     });
     dispose();
     expect(left.size).toBe(0);
+  });
+});
+
+describe("the trees that the lake mirrors", () => {
+  const placements = field(), near = p => Math.hypot(p.x, p.z) < 300;
+  const { group, update } = buildScatter(placements, fakeMaterials(), near);
+  const check = (x, z, h) => {
+    const list = drawn(group, x, z)('pine reflected'), has = new Set(keys(list));
+    for (const p of placements.pine.filter(near)) if (off(p, x, z, h) < WIDE) expect(has.has(`${p.x},${p.z}`), `${p.x},${p.z}`).toBe(true);
+    expect(list.every(near)).toBe(true);
+    expect(has.size).toBe(list.length);
+  };
+
+  test('are not drawn unless asked for, even when the camera stands still', () => {
+    update(lookingAt(3, 4, 0), { seconds: 1 });
+    expect(drawn(group, 3, 4)('pine reflected')).toEqual([]);
+    update(lookingAt(3, 4, 0), { seconds: 1, reflecting: true });
+    check(3, 4, 0);
+    update(lookingAt(3, 4, 0), { seconds: 1 });
+    expect(drawn(group, 3, 4)('pine reflected')).toEqual([]);
+  });
+
+  test('are complete at every step of a spin', () => {
+    for (let h = 0; h < 7; h += 0.05) {
+      update(lookingAt(3, 4, h), { seconds: 1, reflecting: true });
+      check(3, 4, h);
+    }
+  });
+
+  test('are seen by the camera under the ice alone', () => {
+    let meshes = 0;
+    group.traverse(o => {
+      if (!o.isMesh) return;
+      if (/reflected/.test(o.name)) meshes++;
+      expect(o.layers.isEnabled(REFLECTED_LAYER)).toBe(/reflected/.test(o.name));
+      if (/reflected/.test(o.name)) expect(o.layers.isEnabled(0)).toBe(false);
+    });
+    expect(meshes).toBeGreaterThan(0);
   });
 });

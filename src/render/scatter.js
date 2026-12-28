@@ -6,9 +6,13 @@
 // trees it has to draw, chosen again as the viewer moves and turns: those in view, and
 // for the shadow map those whose shadows are. Everything else is drawn close by only,
 // and sinks into the snow at the end of its range.
+//
+// The lake mirrors a list of its own, of simple trees only: the camera under the ice
+// sees other trees than the one above it.
 
 import { Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Quaternion, Sphere, Vector3 } from 'three/webgpu';
 import { leanOf, SINK } from '../game/scenery.js';
+import { REFLECTED_LAYER } from './lake.js';
 import { FADE } from './materials.js';
 import { createPlants, PINE_HEIGHTS, PINE_REACH } from './plants.js';
 import { BOX } from './shadowBox.js';
@@ -35,7 +39,7 @@ export function settle(placements, ground) {
     else cells.set(k, [thing]);
   }
   ground.traverse(mesh => {
-    if (!mesh.isMesh || mesh.name === 'road' || mesh.userData.ice) return;
+    if (!mesh.isMesh || mesh.name === 'road') return;
     const at = mesh.geometry.getAttribute('position').array, index = mesh.geometry.index.array;
     for (let i = 0; i < index.length; i += 3) {
       const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
@@ -228,11 +232,13 @@ export function freeze(group) {
   group.traverse(o => { o.matrixAutoUpdate = o.matrixWorldAutoUpdate = false; });
 }
 
-// Returns {group, update, dispose}. Call update(camera, {sun, seconds}) once a frame,
+// Returns {group, update, dispose}. Call update(camera, {sun, seconds, reflecting}) once a frame,
 // before rendering and after followShadow(). `sun` is the light whose shadow map is
 // drawn; without it every near tree casts. `seconds` drives the wind, and follows the
-// page's clock if left out. dispose() frees the shapes and lists, not the materials.
-export function buildScatter(placements, materials) {
+// page's clock if left out. `reflecting` says whether the lake's reflection is drawn, of
+// the trees for which `mirrors(tree)` is true. dispose() frees the shapes and lists, not
+// the materials.
+export function buildScatter(placements, materials, mirrors = () => false) {
   const plants = createPlants();
   const { air } = materials;
   const group = new Group();
@@ -289,6 +295,18 @@ export function buildScatter(placements, materials) {
     trees.push(block);
   }
 
+  // The lake's own trees, one mesh for each shape.
+  const twins = [];
+  for (const kind of TREES) plants[kind].forEach((plant, variant) => {
+    const list = placements[kind].filter(p => p.variant === variant && mirrors(p));
+    if (!list.length) return;
+    const data = lay(kind, list, plant.near), twin = chosen(`${kind} reflected`, plant.far, materials.tree, data, measure([data]).sphere);
+    twin.mesh.layers.set(REFLECTED_LAYER);
+    twin.mesh.receiveShadow = true;
+    group.add(twin.mesh);
+    twins.push(twin);
+  });
+
   // Everything else.
   const small = [];
   for (const kind of SMALL) for (const { variants } of squares(placements[kind], CHUNK)) variants.forEach((list, variant) => {
@@ -302,7 +320,7 @@ export function buildScatter(placements, materials) {
   freeze(group);
 
   // Chooses what to draw from where the viewer stands and looks.
-  function arrange(look, sun) {
+  function arrange(look, sun, reflecting) {
     const { x, z } = look, sees = wedge(look), casts = sun ? shadowsSeen(sun, sees) : () => true;
     const [start, stop] = FADE.detail, [thin, end] = FADE.end;
     // Trees in view, between two distances.
@@ -336,21 +354,25 @@ export function buildScatter(placements, materials) {
         }
       }
     }
+    for (const { data, show, hide } of twins) {
+      if (reflecting) show(x, z, between(data, 0, end));
+      else hide();
+    }
     for (const { mesh, box } of small) mesh.visible = range(box, x, z).near < FADE.small[1] + SLACK;
   }
 
   let last = null;
-  function update(camera, { sun = null, seconds = performance.now() / 1000 } = {}) {
+  function update(camera, { sun = null, seconds = performance.now() / 1000, reflecting = false } = {}) {
     const look = lookFrom(camera);
     air.eye.value.set(look.x, look.z);
     air.before.value = last ? air.now.value : seconds;
     air.now.value = seconds;
-    if (last && Math.hypot(last.x - look.x, last.z - look.z) < STEP) {
+    if (last && last.reflecting === reflecting && Math.hypot(last.x - look.x, last.z - look.z) < STEP) {
       const turned = Math.abs(Math.atan2(Math.sin(look.heading - last.heading), Math.cos(look.heading - last.heading)));
       if (turned + Math.max(0, look.half - last.half) < TURN) return;
     }
-    last = look;
-    arrange(look, sun);
+    last = { ...look, reflecting };
+    arrange(look, sun, reflecting);
   }
 
   function dispose() {

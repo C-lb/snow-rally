@@ -18,7 +18,7 @@ import {
   Vector2,
 } from 'three/webgpu';
 import {
-  BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, context, cos, diffuseColor, exp2,
+  BRDF_GGX, BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, context, cos, diffuseColor, exp2,
   float, floor, fract, frontFacing, int, interleavedGradientNoise, ivec2, lightShadowMatrix, lightTargetDirection, log2,
   materialColor, max, min, mix, normalView, normalWorldGeometry, positionGeometry, positionLocal, positionPrevious,
   positionView, positionViewDirection, positionWorld, reference, referenceAttribute, screenCoordinate, sign, sin, smoothstep,
@@ -61,9 +61,9 @@ const roughnessOf = value => mix(FLAT_ROUGHNESS, value, flag.roughness);
 
 // ---- Slopes ----
 
-function applySlope(slope) {
+function applySlope(slope, normal = normalView) {
   const along = cameraViewMatrix.mul(vec4(slope, 0)).xyz.toVar();
-  return normalView.sub(along.sub(normalView.mul(normalView.dot(along))).mul(flag.normal)).normalize();
+  return normal.sub(along.sub(normal.mul(normal.dot(along))).mul(flag.normal)).normalize();
 }
 
 // The same for slopes along uv, on surfaces whose uvs are in metres.
@@ -192,24 +192,38 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     super(parameters);
     this.wrapNode = null;
     this.glintNode = null;
+    this.shineNode = null; // stands in for three's highlight, in the same units as glintNode
     this.scatterReachNode = null;
     this.distantShadeNode = null; // how lit it is where the shadow map ends, 0 to 1
+    this.mirrorNode = null; // what is mirrored here, and in alpha how far it replaces the sky's light
     this.matte = false; // leaves out all shine, for things drawn over and over
   }
 
   setupLightingModel(builder) {
     const model = super.setupLightingModel(builder);
-    const { wrapNode, glintNode, scatterReachNode } = this;
+    const { wrapNode, glintNode, shineNode, scatterReachNode } = this;
     const scatters = model.useSSS;
     // three lights its scattering with the surface's shadow, so that term is added below.
     model.useSSS = false;
     const direct = model.direct;
     if (this.matte) model.indirectSpecular = () => {};
+    if (this.mirrorNode) {
+      const shine = model.indirectSpecular, { mirrorNode } = this;
+      model.indirectSpecular = function (b) {
+        const { radiance } = b.context, seen = mirrorNode.toVar();
+        radiance.assign(mix(radiance, seen.rgb, seen.a));
+        shine.call(this, b);
+      };
+    }
     model.direct = function (input, b) {
       const { lightDirection, lightColor, lightNode, reflectedLight } = input;
       if (b.material.matte) {
         reflectedLight.directDiffuse.addAssign(
           normalView.dot(lightDirection).max(0).mul(lightColor).mul(BRDF_Lambert({ diffuseColor })));
+      } else if (shineNode) {
+        const { directSpecular } = reflectedLight, others = directSpecular.toVar();
+        direct.call(this, input, b);
+        directSpecular.assign(others.add(lightColor.mul(shineNode)));
       } else direct.call(this, input, b);
       const inside = scatterReachNode
         ? innerLight(lightNode, lightColor, scatterReachNode, b.material.distantShadeNode).toVar() : lightColor;
@@ -435,43 +449,134 @@ function createRoad(textures, sun) {
   return material;
 }
 
+// The road where it runs out onto the lake, laid over the ice. `fade` is 1 at the shore
+// and 0 where nothing is left of it.
+function createRoadEnd(textures, sun) {
+  const material = createRoad(textures, sun);
+  const worn = blotch(textures.snow, vec2(uv().x.div(5), uv().y.div(17)));
+  const kept = attribute('fade', 'float').sub(smoothstep(2, 3.6, uv().x.abs()).mul(0.12));
+  material.opacityNode = smoothstep(0, 0.35, kept.sub(worn.mul(0.8)).add(smoothstep(0.75, 1, kept)));
+  return Object.assign(material, {
+    name: 'road end', transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+}
+
 // ---- Lake ----
 
-// Clear dark ice under patches of blown snow. `layers` holds the nodes the lake's
-// reflection needs: the snow cover (0 to 1), the ice's slope and its cracks.
-function createIce(textures, sun) {
-  const shallow = layer(TILE.ice, 12), broad = layer(TILE.ice * 4.7, 58, 0.4);
-  const drift = layer(31, 24, 0.2), dust = layer(TILE.snow, 0);
-  const surface = colorAt(textures.ice, shallow.at), wide = colorAt(textures.ice, broad.at);
-  const orm = texture(textures.ice.orm, shallow.at);
-  const swell = reliefAt(textures.ice, shallow.at);
-  const snowRelief = reliefAt(textures.snow, dust.at);
+// How snow lies across the ploughed road over the ice: scraped nearly bare, with a
+// low broken ridge along either side.
+const LANE = { half: 3.3, ridge: 4.4, width: 0.75 };
+const NEAR_ICE = [18, 30]; // metres: beyond this the inside of the ice is only a colour
 
-  // A second set of cracks 25cm down, seen through the surface: shifted by the
-  // view ray after it bends at the ice.
-  const view = positionWorld.sub(cameraPosition).normalize().toVar();
-  const shift = view.xz.mul(0.25 / 1.31).div(view.y.negate().max(0.2)).div(TILE.ice * 1.3);
-  const deep = layer(TILE.ice * 1.3, -33, 0.55);
-  const turned = vec2(
-    shift.x.mul(Math.cos(-33 * Math.PI / 180)).add(shift.y.mul(Math.sin(-33 * Math.PI / 180))),
-    shift.y.mul(Math.cos(-33 * Math.PI / 180)).sub(shift.x.mul(Math.sin(-33 * Math.PI / 180))));
-  const buried = colorAt(textures.ice, deep.at.add(turned)).a.mul(flag.noise);
+// What can be seen inside the ice, close by: x is how white the cracks are, y the
+// bubbles. Cracks are upright sheets, so the same pattern is read again and again down
+// the bent line of sight. Bubbles froze in as they rose, one above another.
+function insideIce(textures, bend, away, cover) {
+  const spread = layer(TILE.ice, 12), wide = layer(TILE.ice * 1.7, -33, 0.55);
+  const at = depth => positionWorld.add(vec3(bend.x, 0, bend.y).mul(depth));
+  const slopes = ({ at: uvs }) => [uvs.dFdx().toVar(), uvs.dFdy().toVar()];
+  // Further down, the light has scattered more and edges are softer.
+  const read = ([dx, dy], tile, degrees, shift, depth) => {
+    const soft = vec2(depth * 0.22 / tile, 0);
+    return gradAt(textures.ice.color, layer(tile, degrees, shift, at(depth)).at, dx.add(soft), dy.add(soft.yx)).a;
+  };
+  const fine = slopes(spread), broad = slopes(wide);
+  const field = blotch(textures.snow, positionWorld.xz.div(29).add(0.37));
+  return Fn(() => {
+    const cracks = float(0).toVar(), bubbles = float(0).toVar();
+    If(away.lessThan(NEAR_ICE[1]).and(cover.lessThan(0.95)).and(flag.noise.greaterThan(0)), () => {
+      for (const [depth, weight] of [[0.02, 0.56], [0.055, 0.46], [0.1, 0.36], [0.155, 0.22]]) {
+        cracks.addAssign(read(fine, TILE.ice, 12, 0, depth).mul(weight));
+      }
+      for (const [depth, weight] of [[0.3, 0.5], [0.365, 0.38]]) {
+        cracks.addAssign(read(broad, TILE.ice * 1.7, -33, 0.55, depth).mul(weight));
+      }
+      const gathered = smoothstep(0.52, 0.72, field).toVar();
+      If(gathered.greaterThan(0.01), () => {
+        const cell = 0.42;
+        for (const [depth, weight] of [[0.1, 1], [0.18, 0.7], [0.3, 0.45]]) {
+          const q = at(depth).xz.div(cell).toVar(), home = ivec2(floor(q)).toVar();
+          const chance = hashPair(hashCell(home, uint(611))).toVar(), size = hashPair(hashCell(home, uint(Math.round(700 + depth * 100)))).toVar();
+          const radius = size.x.mul(size.x).mul(0.24).add(0.03).mul(smoothstep(0, 0.15, gathered.mul(0.8).sub(chance.x))).toVar();
+          const off = fract(q).sub(chance.mul(0.4).add(0.3)).length().toVar();
+          const soft = away.mul(0.012).add(0.02);
+          // A flat pocket of gas: a bright rim round a paler middle.
+          const disc = smoothstep(radius, radius.sub(soft), off).mul(smoothstep(0, radius.max(0.01), off).mul(0.6).add(0.4));
+          bubbles.assign(max(bubbles, disc.mul(weight).mul(radius.greaterThan(0).select(1, 0))));
+        }
+      });
+    });
+    return vec2(cracks, bubbles).mul(smoothstep(NEAR_ICE[1], NEAR_ICE[0], away));
+  })();
+}
 
-  const blown = blotch(textures.snow, drift.at).add(snowRelief.height.sub(0.5).mul(0.3).mul(flag.noise));
-  const snow = smoothstep(0.52, 0.68, blown).toVar();
-  const cracks = surface.a.mul(flag.noise).toVar();
-  const slope = shallow.slope(swell).mul(0.7).toVar();
+// Clear dark ice under blown snow. Its geometry carries `lake`: metres in from the
+// shore, metres left of the road's middle, and metres along it. `loose` is the snow on
+// the ground, which the lake's own snow has to run into.
+//
+// `layers` is for lake.js, which adds what the ice mirrors: the snow cover (0 to 1), the
+// slope of the ice (world, uphill) and its roughness.
+function createIce(textures, sun, loose) {
+  const lake = attribute('lake', 'vec3');
+  const inland = lake.x, across = lake.y.abs(), p = positionWorld.xz;
+  const towards = cameraPosition.sub(positionWorld).toVar();
+  const away = towards.length().toVar(), view = towards.div(away).toVar();
+
+  // Snow gathers along the shore, lies in long drifts down the wind, and is scraped off
+  // the road into a ridge on either side.
+  const broad = blotch(textures.snow, layer(61, 24, 0.2).at);
+  const downwind = p.dot(vec2(...WIND)), crosswind = p.dot(vec2(-WIND[1], WIND[0]));
+  const drift = blotch(textures.snow, vec2(crosswind.div(17), downwind.div(53))).toVar();
+  const grain = loose.height.sub(0.5).mul(flag.noise).toVar();
+  const uneven = drift.sub(0.5).mul(flag.noise).toVar();
+  const ridge = across.sub(LANE.ridge).sub(uneven.mul(1.1)).div(LANE.width).toVar();
+  const lane = smoothstep(LANE.half + 0.9, LANE.half - 0.5, across.add(uneven)).toVar();
+  const shore = smoothstep(19, 1, inland.add(uneven.mul(30))).toVar();
+  const lying = broad.mul(0.5).add(drift.mul(0.5)).add(grain.mul(0.12))
+    .add(shore.mul(0.6)).sub(lane.mul(0.2)).add(ridge.mul(ridge).negate().exp().mul(0.2)).toVar();
+  const snow = max(smoothstep(0.6, 0.72, lying), smoothstep(2.2, 0.3, inland.add(grain.mul(2)))).toVar();
+  const crumbs = blotch(textures.packedSnow, layer(1.7, 63).at).sub(0.5).toVar();
+  const dust = smoothstep(0.5, 0.63, lying.add(grain.mul(0.45)).add(crumbs.mul(0.5))).mul(0.5).toVar();
+
+  // The surface: tyres and blown grit have scratched it, along the road and every way.
+  const scored = blotch(textures.packedSnow, vec2(lake.y.div(1.9), lake.z.div(23))).toVar();
+  const scratch = blotch(textures.packedSnow, layer(2.3, 41).at.mul(vec2(1, 0.3))).toVar();
+  const frost = smoothstep(0.45, 0.8, broad.mul(0.4).add(scratch.mul(0.45)).add(grain.mul(0.3)).add(lane.mul(scored).mul(0.25))).toVar();
+  const shallow = layer(TILE.ice, 12);
+  const surface = colorAt(textures.ice, shallow.at).toVar(), swell = reliefAt(textures.ice, shallow.at);
+  const cloudy = colorAt(textures.ice, layer(TILE.ice * 4.7, 58, 0.4).at).r.mul(2).clamp().toVar();
+  const cracks = surface.a.pow(1.7).mul(flag.noise).toVar();
+
+  // Light bends down as it goes in: this is metres sideways for each metre of depth.
+  const flat = view.xz.negate().div(1.31).toVar();
+  const bend = flat.div(flat.dot(flat).oneMinus().sqrt()).toVar();
+  const cover = max(snow, dust).toVar();
+  const inside = insideIce(textures, bend, away, cover).toVar();
+  const depths = mix(vec3(0.003, 0.021, 0.028), vec3(0.022, 0.085, 0.098), cloudy);
+  const white = cracks.mul(0.75).add(inside.x.mul(0.42)).clamp();
+  const ice = mix(mix(mix(depths, vec3(0.3, 0.5, 0.56), inside.y.mul(0.6)), vec3(0.5, 0.67, 0.73), white), vec3(0.5, 0.6, 0.67), frost.mul(0.08));
 
   const material = new SnowMaterial({ name: 'ice' });
-  const water = mix(
-    surface.rgb.mul(0.6).add(wide.rgb.mul(0.4)).add(vec3(0.07, 0.13, 0.16).mul(buried)), vec3(0.6, 0.76, 0.84), cracks.mul(0.75));
-  material.colorNode = mix(water, vec3(0.84, 0.9, 0.95), snow.mul(0.92));
-  material.roughnessNode = roughnessOf(mix(orm.g, 0.88, snow));
-  material.aoNode = aoOf(orm.r);
-  material.normalNode = applySlope(mix(slope, dust.slope(snowRelief).mul(0.7), snow));
-  material.wrapNode = WRAP_TINT.mul(snow).mul(flag.sss);
+  const slope = shallow.slope(swell).mul(0.16).mul(flag.normal).toVar();
+  const roughness = roughnessOf(float(0.055).add(frost.mul(0.12)).add(cracks.mul(0.15)).add(dust.mul(0.35))).toVar();
+  material.colorNode = mix(ice, loose.color, cover);
+  material.roughnessNode = mix(roughness, roughnessOf(loose.roughness), snow);
+  material.aoNode = mix(1, aoOf(loose.ao), snow);
+  const level = cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
+  // The shoreline's own normals lean with the bank, which only its snow should show.
+  material.normalNode = applySlope(mix(shallow.slope(swell).mul(0.16), loose.slope, snow), mix(level, normalView, snow).normalize());
+  material.wrapNode = WRAP_TINT.mul(mix(1, aoOf(loose.ao), snow)).mul(cover).mul(flag.sss);
+
+  // The sun on the ice. A mirror would show a blinding spot, and a rough sheet a dull
+  // glow. Driven ice has all grades between, which together make a long streak. Its
+  // middle is held back so that the gold isn't lost in white.
+  const low = cameraViewMatrix.mul(vec4(sun.direction, 0)).xyz;
+  const lobe = rough => BRDF_GGX({ lightDirection: low, f0: vec3(0.02), f90: 1, roughness: float(rough) }).x;
+  const streak = lobe(0.12).mul(0.05).add(lobe(0.21).mul(0.16)).add(lobe(0.34).mul(0.5)).mul(scratch.mul(1.5).add(0.25))
+    .mul(normalView.dot(low).max(0)).toVar();
+  material.shineNode = streak.div(streak.mul(1.1).add(1)).mul(cover.mul(0.85).oneMinus());
   material.glintNode = glints(sun, snow);
-  material.layers = { snow, slope, cracks };
+  material.layers = { snow: cover, slope, roughness, view, away };
   return material;
 }
 
@@ -780,11 +885,12 @@ export function createMaterials(textures, sun) {
   const made = {
     ground: sheet(underTrees(setSnow(named('ground'), loose, sun), light)),
     road: underTrees(createRoad(textures, sun), light),
+    roadEnd: underTrees(createRoadEnd(textures, sun), light),
     // `crest` is 1 along the top of a bank and 0 at its edges.
     bank: sheet(underTrees(setGlow(setSnow(named('bank'), loose, sun), sun,
       crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)), light)),
     snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun), sun, float(0.5)),
-    ice: underTrees(createIce(textures, sun), light),
+    ice: underTrees(createIce(textures, sun, loose), light),
 
     timber: createStructure(textures, 'timber'),
     bark: createStructure(textures, 'bark'),

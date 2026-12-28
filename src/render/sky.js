@@ -112,6 +112,7 @@ function bake(renderer, node) {
 //   uniforms      {direction, color}, what createMaterials() takes
 //   horizon       Color of the sky low down, away from the sun
 //   haze          a node: the haze's colour towards a world direction node
+//   glare         a uniform: the background is drawn no brighter than this
 //   dispose       frees environment and background, once nothing draws with them
 export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   const towards = new Vector3().copy(sunDirection(bearing));
@@ -139,7 +140,8 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   const thickness = exp(away.div(1080).pow(1.6).negate()).oneMinus();
   scene.fogNode = fog(haze(view.div(away)), thickness);
   scene.environment = environment;
-  scene.backgroundNode = texture(background, equirectUV(normalWorldGeometry));
+  const glare = uniform(DISC * 2);
+  scene.backgroundNode = texture(background, equirectUV(normalWorldGeometry)).rgb.min(glare);
   renderer.toneMapping = AgXToneMapping;
   renderer.toneMappingExposure = EXPOSURE;
 
@@ -148,6 +150,7 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
     uniforms: { direction, color: uniform(sun.color) },
     horizon,
     haze,
+    glare,
     dispose() {
       lighting.dispose();
       picture.dispose();

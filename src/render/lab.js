@@ -39,12 +39,14 @@ function scaleUv(geometry, w, h) {
   return geometry;
 }
 
-// The attributes that the road and bank materials read.
+// The attributes that the road, bank and ice materials read.
 function withRoadside(geometry) {
   const { count } = geometry.getAttribute('position');
   const line = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) line[i * 3 + 1] = 1;
   geometry.setAttribute('crest', new BufferAttribute(new Float32Array(count).fill(0.5), 1));
+  // Open ice, away from the shore and the road.
+  geometry.setAttribute('lake', new BufferAttribute(Float32Array.from({ length: count * 3 }, (_, i) => 60 - i % 3 * 30), 3));
   return geometry.setAttribute('line', new BufferAttribute(line, 3));
 }
 

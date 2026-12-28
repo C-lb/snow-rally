@@ -35,30 +35,35 @@ function crestAttribute(positions, terrain) {
 }
 
 // A group holding groups named terrain, road, bankL and bankR, each of chunk
-// meshes with the same name. Chunks with userData.ice are the lake surface.
+// meshes with the same name. The lake's surface is left out: userData.ice has its
+// chunks from buildGroundGrid() for buildLake(), those of the road with a `line`.
 export function buildGround(stage, terrain, materials) {
   const looks = { terrain: materials.ground, road: materials.road, bankL: materials.bank, bankR: materials.bank };
   const line = drivingLine(terrain.path);
   const ground = new Group();
   ground.name = 'ground';
+  ground.userData.ice = [];
 
   for (const [name, chunks] of Object.entries(buildGroundGrid(stage, terrain))) {
     const group = new Group();
     group.name = name;
     for (const chunk of chunks) {
+      if (chunk.ice) {
+        ground.userData.ice.push(name === 'road' ? { ...chunk, line: lineAttribute(chunk.uvs, terrain.path, line).array } : chunk);
+        continue;
+      }
       const geometry = new BufferGeometry();
       geometry.setAttribute('position', new BufferAttribute(chunk.positions, 3));
       geometry.setAttribute('normal', new BufferAttribute(chunk.normals, 3));
       geometry.setAttribute('uv', new BufferAttribute(chunk.uvs, 2));
-      if (name === 'road' && !chunk.ice) geometry.setAttribute('line', lineAttribute(chunk.uvs, terrain.path, line));
-      if (looks[name] === materials.bank && !chunk.ice) geometry.setAttribute('crest', crestAttribute(chunk.positions, terrain));
+      if (name === 'road') geometry.setAttribute('line', lineAttribute(chunk.uvs, terrain.path, line));
+      if (looks[name] === materials.bank) geometry.setAttribute('crest', crestAttribute(chunk.positions, terrain));
       geometry.setIndex(new BufferAttribute(chunk.indices, 1));
       geometry.computeBoundingSphere();
-      const mesh = new Mesh(geometry, chunk.ice ? materials.ice : looks[name]);
+      const mesh = new Mesh(geometry, looks[name]);
       mesh.name = name;
-      mesh.userData.ice = chunk.ice;
       // The road is flat: it takes shadows but has none to give.
-      mesh.castShadow = name !== 'road' && !chunk.ice;
+      mesh.castShadow = name !== 'road';
       mesh.receiveShadow = true;
       group.add(mesh);
     }
