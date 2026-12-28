@@ -112,16 +112,19 @@ function bake(renderer, node) {
 //   uniforms      {direction, color}, what createMaterials() takes
 //   horizon       Color of the sky low down, away from the sun
 //   haze          a node: the haze's colour towards a world direction node
+//   dispose       frees environment and background, once nothing draws with them
 export async function createSky(renderer, scene, { bearing = -50 } = {}) {
   const towards = new Vector3().copy(sunDirection(bearing));
   const direction = uniform(towards);
 
   const plain = bake(renderer, panorama(direction, { disc: false }));
   const generator = new PMREMGenerator(renderer);
-  const environment = generator.fromEquirectangular(plain.texture).texture;
+  const lighting = generator.fromEquirectangular(plain.texture);
+  const environment = lighting.texture;
   generator.dispose();
   plain.dispose();
-  const background = bake(renderer, panorama(direction, { disc: true })).texture;
+  const picture = bake(renderer, panorama(direction, { disc: true }));
+  const background = picture.texture;
   background.name = 'sky';
 
   const sun = new DirectionalLight(SUNLIGHT.color, SUNLIGHT.intensity);
@@ -145,5 +148,9 @@ export async function createSky(renderer, scene, { bearing = -50 } = {}) {
     uniforms: { direction, color: uniform(sun.color) },
     horizon,
     haze,
+    dispose() {
+      lighting.dispose();
+      picture.dispose();
+    },
   };
 }
