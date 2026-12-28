@@ -133,11 +133,12 @@ fieldset .actions { margin-top: .6em; }
 /* Driving. Text sits straight on the picture, with a dark edge that holds up over snow. */
 .hud { position: absolute; inset: var(--edge); text-shadow: var(--outline); font-variant-numeric: tabular-nums; }
 .hud > * { position: absolute; }
+.hud-small, .hud-delta, .hud-message, .toast { -webkit-text-stroke: max(3px, .14em) var(--shade-soft); paint-order: stroke fill; }
 .hud-small { font-size: 1.3em; font-weight: 600; }
 .hud-clock { top: 0; left: 0; max-width: 30%; }
 .hud-time { font-size: 3em; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
 .hud-split { margin-top: .5em; }
-.hud-delta { display: block; font-size: 2.4em; font-weight: 700; line-height: 1.2; -webkit-text-stroke: .14em var(--shade-soft); paint-order: stroke fill; }
+.hud-delta { display: block; font-size: 2.4em; font-weight: 700; line-height: 1.2; }
 .hud-delta:empty { display: none; }
 .hud-against { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .2em .3em; margin: -.2em -.3em; }
 .hud-speed { right: 0; bottom: 0; text-align: right; line-height: 1; }
