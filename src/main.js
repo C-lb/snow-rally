@@ -11,10 +11,12 @@ import { createInput } from './input.js';
 import { createReadout } from './readout.js';
 import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
+import { createDrawnGround } from './render/drawnGround.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
 import { buildLake, reflect } from './render/lake.js';
 import { createMaterials } from './render/materials.js';
+import { createParticles, PRESETS } from './render/particles.js';
 import { createRenderer } from './render/renderer.js';
 import { buildScatter, settle, treeOutlines } from './render/scatter.js';
 import { createSky } from './render/sky.js';
@@ -22,6 +24,7 @@ import { applySoftShadow, followShadow } from './render/softShadow.js';
 import { buildStructures } from './render/structures.js';
 import { chooseBearing } from './render/sunPath.js';
 import { generateTextures } from './render/textures.js';
+import { createTracks } from './render/tracks.js';
 import { MAX_FRAME, startLoop, STEP } from './loop.js';
 
 const BROWSERS = 'This game needs WebGPU. It works in current Chrome or Edge on Windows, macOS, '
@@ -99,9 +102,10 @@ async function buildWorld(stage, terrain, materials, scene, sky) {
   await timed('tree shade', () => materials.groundLight.bake(treeOutlines(placements), structures.userData.lamps));
   const lake = await timed('lake', () => buildLake(stage, terrain, materials, ground, sky));
   const scatter = await timed('scatter', () => buildScatter(placements, materials, lake.mirrors));
+  const groundAt = await timed('drawn ground', () => createDrawnGround(ground, terrain));
   reflect(ground);
   scene.add(ground, structures, scatter.group, lake.mesh);
-  return { scatter, structures, lake, colliders };
+  return { scatter, structures, lake, colliders, groundAt };
 }
 
 async function startScene(renderer, textures) {
@@ -115,7 +119,7 @@ async function startScene(renderer, textures) {
   renderer.shadowMap.enabled = true;
   applySoftShadow(sun, { taps: 16 });
   const materials = createMaterials(textures, sky.uniforms);
-  const { scatter, structures, lake, colliders } = await buildWorld(stage, terrain, materials, scene, sky);
+  const { scatter, structures, lake, colliders, groundAt } = await buildWorld(stage, terrain, materials, scene, sky);
   const view = createCamera(terrain, bridgeRoom(structures.userData.plan));
   const { camera } = view;
 
@@ -128,6 +132,13 @@ async function startScene(renderer, textures) {
   scene.add(ghostCar.group);
   reflect(model.group);
   reflect(ghostCar.group);
+  const tracks = createTracks(terrain, { groundAt, materials });
+  const spot = {};
+  const particles = createParticles(renderer, {
+    ...PRESETS.medium, sky, surfaceAt: terrain.surface, bridge: structures.userData.plan.bridge,
+    heightAt: (x, z) => groundAt(x, z, spot).y,
+  });
+  scene.add(tracks.mesh, particles.group);
   const race = createRace(stage, terrain);
   const storage = createStorage();
   const readout = createReadout(hud);
@@ -140,6 +151,7 @@ async function startScene(renderer, textures) {
     car.reset(at);
     copyState(car.state, before);
     view.snap();
+    tracks.lift();
   };
 
   // Puts the run back to the countdown. The world stays as it is.
@@ -151,6 +163,8 @@ async function startScene(renderer, textures) {
     after = 0;
     ghostCar.snap();
     putCar(START_S);
+    tracks.clear();
+    particles.clear();
   };
   restart();
 
@@ -233,7 +247,7 @@ async function startScene(renderer, textures) {
   };
   let windTime = null; // seconds, or null to follow the clock
   window.__rally.holdWind = seconds => { windTime = seconds; };
-  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake });
+  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, tracks });
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;
     if (fly) s = previous = at;
@@ -281,11 +295,13 @@ async function startScene(renderer, textures) {
         const lag = race.phase === 'running' ? (1 - alpha) * STEP : 0;
         ghostCar.update(rival, race.time + after - lag, shown, camera);
         readout(race, rival, result?.note);
+        tracks.push(shown);
       }
       aimShadow();
       lake.update(camera);
       scatter.update(camera, { sun, seconds: windTime ?? now / 1000, reflecting: lake.reflecting });
       structures.update(camera.position);
+      particles.update(race.phase === 'paused' ? 0 : frameTime, camera, shown);
       renderer.render(scene, camera);
     },
     stopped,

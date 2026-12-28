@@ -461,6 +461,50 @@ function createRoadEnd(textures, sun) {
   });
 }
 
+// ---- Tyre tracks ----
+
+// Snow that a tyre has pressed, laid over the ground as in tracks.js, which says what
+// `mark` and `born` hold. Tracks fade as the last ones that the ring has room for go by:
+// `newest` is the count of segments laid.
+const RING_FADE = [3300, 3900];
+function createTrack(textures) {
+  const mark = attribute('mark', 'vec4'), at = uv();
+  const newest = uniform(0);
+  const slide = mark.z, ice = mark.w;
+  const crumbs = blotch(textures.packedSnow, layer(0.9, 21).at).sub(0.5).toVar();
+  const clods = blotch(textures.snow, layer(0.6, 53).at).sub(0.5).toVar();
+  // A rolling tyre leaves a clean edge, and a sliding one tears it.
+  const out = mark.x.abs().add(crumbs.mul(mix(0.12, 0.42, slide))).toVar();
+  const bed = smoothstep(0.62, 0.46, out).toVar();
+  const lip = smoothstep(0.46, 0.66, out).mul(smoothstep(1, 0.72, out)).mul(clods.mul(1.4).add(0.85).clamp()).toVar();
+
+  // Lugs press bars into the bed, which a slide wipes into streaks along the way.
+  const bar = at.y.div(0.075).add(at.x.abs().mul(9)).mul(Math.PI * 2);
+  const near = smoothstep(26, 9, positionView.z.negate()).mul(slide.oneMinus().max(0)).mul(bed).mul(flag.normal);
+  const streak = blotch(textures.packedSnow, vec2(at.x.div(0.8), at.y.div(9))).sub(0.5).toVar();
+
+  const material = new SnowMaterial({ name: 'track' });
+  const pressed = vec3(0.33, 0.43, 0.56).mul(crumbs.mul(0.35).add(streak.mul(mix(0.2, 0.7, slide))).add(1));
+  const pushed = vec3(0.86, 0.92, 0.98).mul(clods.mul(0.35).add(1));
+  const scratched = vec3(0.62, 0.72, 0.8);
+  material.colorNode = mix(mix(pushed, pressed, bed), scratched, ice);
+  material.roughnessNode = roughnessOf(mix(mix(0.9, 0.46, bed), 0.6, ice));
+  // Uphill towards the lip on its inside, and down again beyond it.
+  const wall = smoothstep(0.4, 0.55, out).mul(smoothstep(0.76, 0.6, out)).sub(smoothstep(0.7, 0.84, out).mul(0.6).mul(smoothstep(1, 0.9, out)));
+  const u = sign(at.x).mul(wall).mul(0.75).add(clods.mul(slide).mul(0.8));
+  const v = cos(bar).mul(near).mul(crumbs.add(0.6)).mul(0.16).add(crumbs.mul(0.4));
+  material.normalNode = applyUvSlope(u.mul(ice.oneMinus()), v.mul(ice.oneMinus()), at, vec3(0));
+  material.wrapNode = WRAP_TINT.mul(bed.mul(0.4).oneMinus()).mul(ice.oneMinus()).mul(flag.sss);
+
+  const kept = smoothstep(RING_FADE[1], RING_FADE[0], newest.sub(attribute('born', 'float')));
+  const scratches = bed.mul(smoothstep(0.02, 0.2, streak.add(crumbs.mul(0.5)))).mul(1.4);
+  material.opacityNode = mix(max(bed.mul(0.8), lip.mul(mix(0.55, 0.85, slide))), scratches, ice)
+    .mul(mark.y).mul(kept).clamp(0, 0.92);
+  return Object.assign(material, {
+    newest, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -300,
+  });
+}
+
 // ---- Lake ----
 
 // How snow lies across the ploughed road over the ice: scraped nearly bare, with a
@@ -902,6 +946,7 @@ export function createMaterials(textures, sun) {
     ground: sheet(underTrees(setSnow(named('ground'), loose, sun), light)),
     road: underTrees(createRoad(textures, sun), light),
     roadEnd: underTrees(createRoadEnd(textures, sun), light),
+    track: underTrees(createTrack(textures), light),
     // `crest` is 1 along the top of a bank and 0 at its edges.
     bank: sheet(underTrees(setGlow(setSnow(named('bank'), loose, sun), sun,
       crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)), light)),
