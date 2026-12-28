@@ -1,9 +1,4 @@
-import {
-  Color,
-  DirectionalLight,
-  HemisphereLight,
-  Scene,
-} from 'three/webgpu';
+import { Scene } from 'three/webgpu';
 import { copyState, createCar, createState, interpolateState } from './game/car.js';
 import { createColliders } from './game/colliders.js';
 import { createRecorder, parseGhost } from './game/ghost.js';
@@ -17,7 +12,10 @@ import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
+import { addPlaceholderLight } from './render/light.js';
+import { createMaterials } from './render/materials.js';
 import { createRenderer } from './render/renderer.js';
+import { generateTextures } from './render/textures.js';
 import { MAX_FRAME, startLoop, STEP } from './loop.js';
 
 const BROWSERS = 'This game needs WebGPU. It works in current Chrome or Edge on Windows, macOS, '
@@ -42,25 +40,48 @@ function showMessage(title, text, button) {
 
 const FLY_SPEED = 30; // m/s
 
-function startScene(renderer) {
+// Keeps the canvas and camera at the window's size.
+function fitWindow(renderer, camera) {
+  const resize = () => {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  };
+  window.addEventListener('resize', resize);
+  resize();
+}
+
+const stopped = () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload');
+
+// The ?lab page, for judging materials on their own.
+async function startLab(renderer, textures) {
+  const { createLab } = await import('./render/lab.js');
+  const lab = createLab(renderer, textures);
+  hud.hidden = true;
+  fitWindow(renderer, lab.camera);
+  window.__rally.lab = lab;
+  return startLoop(() => {}, () => renderer.render(lab.scene, lab.camera), stopped);
+}
+
+function startScene(renderer, textures) {
   const params = new URLSearchParams(location.search);
   const stage = createStage(params.get('stage') ?? '');
   const terrain = createTerrain(stage);
 
   const scene = new Scene();
-  scene.background = new Color(0x8fa6c0);
+  const { sun } = addPlaceholderLight(renderer, scene);
+  const materials = createMaterials(textures, sun);
   const view = createCamera(terrain);
   const { camera } = view;
-  const sun = new DirectionalLight(0xffd9a8, 2.4);
-  sun.position.set(-0.8, 0.35, 0.5); // low and golden
-  scene.add(buildGround(stage, terrain), sun, new HemisphereLight(0xbcd4ff, 0x4a5568, 1.1));
+  scene.add(buildGround(stage, terrain, materials));
 
   const car = createCar(terrain, createColliders());
-  const model = buildCar();
+  const model = buildCar(materials);
   scene.add(model.group);
   const before = createState(); // the car one step ago
   const shown = createState();
-  const ghostCar = createGhostCar();
+  const ghostCar = createGhostCar(materials);
   scene.add(ghostCar.group);
   const race = createRace(stage, terrain);
   const storage = createStorage();
@@ -165,14 +186,7 @@ function startScene(renderer) {
     scripted = next && { throttle: 0, brake: 0, steer: 0, handbrake: 0, ...next };
   };
 
-  const resize = () => {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-  };
-  window.addEventListener('resize', resize);
-  resize();
+  fitWindow(renderer, camera);
 
   let lastFrame = performance.now();
 
@@ -212,7 +226,7 @@ function startScene(renderer) {
       }
       renderer.render(scene, camera);
     },
-    () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload'),
+    stopped,
   );
 }
 
@@ -227,14 +241,20 @@ async function start() {
   window.__rally = { renderer };
 
   let stop = () => {};
+  let lost = false;
   const logLoss = renderer.onDeviceLost;
   renderer.onDeviceLost = info => {
     logLoss.call(renderer, info);
+    lost = true;
     stop();
     showMessage('Graphics reset', 'The graphics device was reset. Reload to carry on.', 'Reload');
   };
 
-  stop = startScene(renderer);
+  const textures = await generateTextures(renderer);
+  if (lost) return; // the message is already up
+  stop = new URLSearchParams(location.search).has('lab')
+    ? await startLab(renderer, textures)
+    : startScene(renderer, textures);
   panel.hidden = true;
 }
 

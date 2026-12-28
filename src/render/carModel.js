@@ -2,8 +2,8 @@
 //
 // Built facing +Z with +X on its left and the origin on the ground between the
 // wheels, to match the car state. Parts are merged into one mesh per material,
-// and both meshes and materials carry the part's name: paint, accent, glass, trim,
-// lights, tail, and on each wheel tyre and rim.
+// named after the part: paint, accent, glass, trim, lights, tail, and on each wheel
+// tyre and rim.
 
 import {
   BoxGeometry,
@@ -15,23 +15,21 @@ import {
   LatheGeometry,
   Matrix4,
   Mesh,
-  MeshBasicNodeMaterial,
-  MeshStandardNodeMaterial,
   Shape,
   Vector2,
 } from 'three/webgpu';
 import { AXLE, TRACK_HALF, WHEEL_RADIUS } from '../game/car.js';
 
-// Placeholder looks until the real materials.
+// Part name to entry in createMaterials().
 const LOOK = {
-  paint: { color: 0xd8491f, roughness: 0.35, metalness: 0.1 },
-  accent: { color: 0x14213a, roughness: 0.4, metalness: 0.1 },
-  glass: { color: 0x0c131b, roughness: 0.08 },
-  trim: { color: 0x17191c, roughness: 0.8 },
-  lights: { color: 0xfff4dc, roughness: 0.2, emissive: 0xffe9c0, emissiveIntensity: 1.2 },
-  tail: { color: 0x7a0d0d, roughness: 0.3, emissive: 0xff1a10, emissiveIntensity: 0.5 },
-  tyre: { color: 0x101112, roughness: 0.95 },
-  rim: { color: 0xe6e2d6, roughness: 0.4, metalness: 0.2 },
+  paint: 'carPaint',
+  accent: 'carAccent',
+  glass: 'glass',
+  trim: 'trim',
+  lights: 'lights',
+  tail: 'tail',
+  tyre: 'tyre',
+  rim: 'rim',
 };
 
 const HALF_WIDTH = 0.84;
@@ -229,26 +227,14 @@ function buildWheel() {
 
 let shared; // every car uses the same geometry
 
-export function buildCar({ ghost = false } = {}) {
+// Takes the result of createMaterials().
+export function buildCar(materials, { ghost = false } = {}) {
   shared ??= { body: buildParts(), wheel: buildWheel() };
 
-  // The ghost is two flat tints, the darker one for windows, trim and tyres.
-  const tint = color => Object.assign(
-    new MeshBasicNodeMaterial({ color, transparent: true, opacity: 0.45, depthWrite: false }), { name: 'ghost' });
-  const haze = ghost && tint(0x9fd4ff);
-  const shade = ghost && tint(0x2b5c8f);
-  // Drawn before the haze, depth only, so that just the ghost's nearest surface
-  // shows and not every part inside it.
-  const depth = ghost && new MeshBasicNodeMaterial({ transparent: true, colorWrite: false });
-  const materials = {};
+  const { haze, shade, depth } = materials.ghost;
   const part = (name, geometry) => {
-    if (!materials[name]) {
-      materials[name] = ghost
-        ? (['glass', 'trim', 'tyre'].includes(name) ? shade : haze)
-        : new MeshStandardNodeMaterial(LOOK[name]);
-      if (!ghost) materials[name].name = name;
-    }
-    const mesh = new Mesh(geometry, materials[name]);
+    const look = ghost ? (['glass', 'trim', 'tyre'].includes(name) ? shade : haze) : materials[LOOK[name]];
+    const mesh = new Mesh(geometry, look);
     mesh.name = name;
     mesh.castShadow = mesh.receiveShadow = !ghost;
     if (ghost) {

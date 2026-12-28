@@ -1,7 +1,7 @@
 // The rival on screen. It has no collision, and it is hidden while it would sit on
 // top of the player's car or the camera.
 //
-//   const rival = createGhostCar();
+//   const rival = createGhostCar(materials);
 //   scene.add(rival.group);
 //   rival.update(ghost, time, player, camera)   each frame; ghost may be null
 //   rival.snap()                                after a restart
@@ -14,8 +14,8 @@ const ON_TOP = { along: 3.8, side: 1.8 }; // metres from the player, in the play
 const AT_CAMERA = 4;
 const LINGER = 3; // seconds it stays on the finish line
 
-export function createGhostCar() {
-  const model = buildCar({ ghost: true });
+export function createGhostCar(materials) {
+  const model = buildCar(materials, { ghost: true });
   const state = createState();
   let rolled = 0, last = null;
   model.group.visible = false;
