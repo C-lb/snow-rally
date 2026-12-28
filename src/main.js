@@ -2,14 +2,18 @@ import {
   Color,
   DirectionalLight,
   HemisphereLight,
-  PerspectiveCamera,
   Scene,
 } from 'three/webgpu';
+import { copyState, createCar, createState, interpolateState } from './game/car.js';
+import { createColliders } from './game/colliders.js';
 import { createStage } from './game/stage.js';
 import { createTerrain } from './game/terrain.js';
+import { createInput } from './input.js';
+import { createCamera } from './render/camera.js';
+import { buildCar } from './render/carModel.js';
 import { buildGround } from './render/ground.js';
 import { createRenderer } from './render/renderer.js';
-import { startLoop } from './loop.js';
+import { MAX_FRAME, startLoop } from './loop.js';
 
 const BROWSERS = 'This game needs WebGPU. It works in current Chrome or Edge on Windows, macOS, '
   + 'ChromeOS and Android, in Safari 26 or later, and in Firefox 141 or later on Windows.';
@@ -31,6 +35,7 @@ function showMessage(title, text, button) {
 }
 
 const FLY_SPEED = 30; // m/s
+const ON_COURSE = 10; // metres from the centre line that still count as progress
 
 function startScene(renderer) {
   const params = new URLSearchParams(location.search);
@@ -39,10 +44,33 @@ function startScene(renderer) {
 
   const scene = new Scene();
   scene.background = new Color(0x8fa6c0);
-  const camera = new PerspectiveCamera(60, 1, 0.5, 2000);
+  const view = createCamera(terrain);
+  const { camera } = view;
   const sun = new DirectionalLight(0xffd9a8, 2.4);
   sun.position.set(-0.8, 0.35, 0.5); // low and golden
   scene.add(buildGround(stage, terrain), sun, new HemisphereLight(0xbcd4ff, 0x4a5568, 1.1));
+
+  const car = createCar(terrain, createColliders());
+  const model = buildCar();
+  scene.add(model.group);
+  const before = createState(); // the car one step ago
+  const shown = createState();
+  let progress = 0; // how far down the stage the car last was
+
+  // Moves the car without smearing it across the frame.
+  const putCar = at => {
+    car.reset(at);
+    copyState(car.state, before);
+    progress = at;
+    view.snap();
+  };
+  putCar(0);
+
+  const input = createInput();
+  let scripted = null; // stands in for the player, for test scripts
+  input.onAction('recover', () => putCar(progress));
+  input.onAction('restart', () => putCar(0));
+  input.onAction('camera', () => view.cycle());
 
   // Behind and above the road at s, looking forward.
   const place = s => {
@@ -54,9 +82,15 @@ function startScene(renderer) {
   const fly = params.has('fly');
   let s = 0;
   let previous = 0;
-  window.__rally.state = { stage, terrain };
-  window.__rally.teleport = progress => {
-    s = previous = Math.max(0, Math.min(1, progress)) * stage.length;
+  window.__rally.state = { stage, terrain, car: car.state };
+  window.__rally.teleport = fraction => {
+    const at = Math.max(0, Math.min(1, fraction)) * stage.length;
+    if (fly) s = previous = at;
+    else putCar(at);
+  };
+  // {throttle, brake, steer, handbrake}, any left out being 0, or null for the player.
+  window.__rally.setInput = next => {
+    scripted = next && { throttle: 0, brake: 0, steer: 0, handbrake: 0, ...next };
   };
 
   const resize = () => {
@@ -68,15 +102,30 @@ function startScene(renderer) {
   window.addEventListener('resize', resize);
   resize();
 
+  let lastFrame = performance.now();
+
   return startLoop(
     dt => {
-      previous = s;
-      if (!fly) return;
-      s += FLY_SPEED * dt;
-      if (s > stage.length) s = previous = 0;
+      if (fly) {
+        previous = s;
+        s += FLY_SPEED * dt;
+        if (s > stage.length) s = previous = 0;
+        return;
+      }
+      const player = input.read();
+      copyState(car.state, before);
+      car.step(scripted ?? player, dt);
+      const road = terrain.nearest(car.state.x, car.state.z);
+      if (Math.abs(road.lateral) < ON_COURSE) progress = Math.max(0, Math.min(stage.length, road.s));
     },
     alpha => {
-      place(previous + (s - previous) * alpha);
+      const now = performance.now();
+      const frameTime = Math.min((now - lastFrame) / 1000, MAX_FRAME);
+      lastFrame = now;
+      interpolateState(before, car.state, alpha, shown);
+      model.sync(shown);
+      if (fly) place(previous + (s - previous) * alpha);
+      else view.update(shown, frameTime);
       renderer.render(scene, camera);
     },
     () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload'),
