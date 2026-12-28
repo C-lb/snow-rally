@@ -468,40 +468,56 @@ function createRoadEnd(textures, sun) {
 const LANE = { half: 3.3, ridge: 4.4, width: 0.75 };
 const NEAR_ICE = [18, 30]; // metres: beyond this the inside of the ice is only a colour
 
+// Metres from and to, and how white a crack is there. For each metre of depth the white
+// falls by a third to a half from one slab to the next: bigger steps show as lines.
+const SLABS = [[0, 0.02, 0.8], [0.02, 0.045, 0.68], [0.045, 0.08, 0.63], [0.08, 0.125, 0.5], [0.125, 0.185, 0.36], [0.185, 0.255, 0.2]];
+
 // What can be seen inside the ice, close by: x is how white the cracks are, y the
-// bubbles. Cracks are upright sheets, so the same pattern is read again and again down
-// the bent line of sight. Bubbles froze in as they rose, one above another.
+// bubbles. `bend` is how the line of sight runs on under the surface, in metres
+// sideways for each metre down.
+//
+// Cracks are upright sheets, so the line of sight is cut into slabs, and each slab reads
+// the pattern once, smeared along the whole of its stretch. Read at single depths, a
+// crack that runs across the view would come apart into a line for each.
+//
+// Bubbles froze in as they rose: flat pockets of gas in loose columns.
 function insideIce(textures, bend, away, cover) {
-  const spread = layer(TILE.ice, 12), wide = layer(TILE.ice * 1.7, -33, 0.55);
   const at = depth => positionWorld.add(vec3(bend.x, 0, bend.y).mul(depth));
-  const slopes = ({ at: uvs }) => [uvs.dFdx().toVar(), uvs.dFdy().toVar()];
-  // Further down, the light has scattered more and edges are softer.
-  const read = ([dx, dy], tile, degrees, shift, depth) => {
-    const soft = vec2(depth * 0.22 / tile, 0);
-    return gradAt(textures.ice.color, layer(tile, degrees, shift, at(depth)).at, dx.add(soft), dy.add(soft.yx)).a;
-  };
-  const fine = slopes(spread), broad = slopes(wide);
   const field = blotch(textures.snow, positionWorld.xz.div(29).add(0.37));
   return Fn(() => {
+    const dx = positionWorld.dFdx().xz.toVar(), dy = positionWorld.dFdy().xz.toVar();
+    const run = bend.length().max(1e-3).toVar(), along = bend.add(vec2(1e-4, 0)).normalize().toVar(), aside = vec2(along.y.negate(), along.x);
+    // What a pixel covers of the ice, in metres down the view and across it.
+    const long = max(dx.dot(along).abs(), dy.dot(along).abs()).toVar(), wide = max(dx.dot(aside).abs(), dy.dot(aside).abs()).toVar();
+    // Further down, the light has scattered more and edges are softer.
+    const read = (tile, degrees, shift, top, bottom) => {
+      const depth = (top + bottom) / 2, inUv = way => layer(tile, degrees, 0, vec3(way.x, 0, way.y)).at;
+      const stretch = long.add(run.mul(bottom - top)).toVar();
+      // No thinner than two fifths of its length, which also softens where slabs meet.
+      const breadth = max(wide.add(depth * 0.12), stretch.mul(0.4));
+      return gradAt(textures.ice.color, layer(tile, degrees, shift, at(depth)).at, inUv(along.mul(stretch)), inUv(aside.mul(breadth))).a;
+    };
     const cracks = float(0).toVar(), bubbles = float(0).toVar();
     If(away.lessThan(NEAR_ICE[1]).and(cover.lessThan(0.95)).and(flag.noise.greaterThan(0)), () => {
-      for (const [depth, weight] of [[0.02, 0.56], [0.055, 0.46], [0.1, 0.36], [0.155, 0.22]]) {
-        cracks.addAssign(read(fine, TILE.ice, 12, 0, depth).mul(weight));
+      for (const [top, bottom, weight] of SLABS) {
+        cracks.addAssign(read(TILE.ice, 12, 0, top, bottom).mul(weight));
       }
-      for (const [depth, weight] of [[0.3, 0.5], [0.365, 0.38]]) {
-        cracks.addAssign(read(broad, TILE.ice * 1.7, -33, 0.55, depth).mul(weight));
-      }
+      cracks.addAssign(read(TILE.ice * 1.7, -33, 0.55, 0.28, 0.42));
       const gathered = smoothstep(0.52, 0.72, field).toVar();
       If(gathered.greaterThan(0.01), () => {
         const cell = 0.42;
-        for (const [depth, weight] of [[0.1, 1], [0.18, 0.7], [0.3, 0.45]]) {
+        for (const [depth, weight] of [[0.09, 1], [0.17, 0.7], [0.28, 0.45]]) {
           const q = at(depth).xz.div(cell).toVar(), home = ivec2(floor(q)).toVar();
-          const chance = hashPair(hashCell(home, uint(611))).toVar(), size = hashPair(hashCell(home, uint(Math.round(700 + depth * 100)))).toVar();
-          const radius = size.x.mul(size.x).mul(0.24).add(0.03).mul(smoothstep(0, 0.15, gathered.mul(0.8).sub(chance.x))).toVar();
-          const off = fract(q).sub(chance.mul(0.4).add(0.3)).length().toVar();
-          const soft = away.mul(0.012).add(0.02);
-          // A flat pocket of gas: a bright rim round a paler middle.
-          const disc = smoothstep(radius, radius.sub(soft), off).mul(smoothstep(0, radius.max(0.01), off).mul(0.6).add(0.4));
+          // `column` is the same all the way down, and `own` is each bubble's.
+          const column = hashPair(hashCell(home, uint(611))).toVar(), own = hashPair(hashCell(home, uint(Math.round(700 + depth * 100)))).toVar();
+          const radius = own.x.mul(own.x).mul(0.17).add(0.03).mul(smoothstep(0, 0.15, gathered.mul(0.8).sub(column.x))).toVar();
+          const from = fract(q).sub(column.mul(0.36).add(0.32)).sub(own.sub(0.5).mul(0.2)).toVar();
+          // Squashed one way or another, by up to 1.8 times.
+          const squash = own.yx.sub(0.5).add(vec2(1e-3, 0)).normalize();
+          const off = from.add(squash.mul(from.dot(squash)).mul(column.y.mul(0.8))).length().toVar();
+          // Light catches the edge. The middle is clear.
+          const soft = away.mul(0.012).add(0.012).toVar(), rim = max(radius.mul(0.16), soft).toVar();
+          const disc = smoothstep(radius, radius.sub(soft), off).mul(smoothstep(radius.sub(rim.mul(2.5)), radius.sub(rim.mul(0.6)), off).mul(0.85).add(0.15));
           bubbles.assign(max(bubbles, disc.mul(weight).mul(radius.greaterThan(0).select(1, 0))));
         }
       });
@@ -557,14 +573,14 @@ function createIce(textures, sun, loose) {
   const ice = mix(mix(mix(depths, vec3(0.3, 0.5, 0.56), inside.y.mul(0.6)), vec3(0.5, 0.67, 0.73), white), vec3(0.5, 0.6, 0.67), frost.mul(0.08));
 
   const material = new SnowMaterial({ name: 'ice' });
-  const slope = shallow.slope(swell).mul(0.16).mul(flag.normal).toVar();
+  const slope = shallow.slope(swell).mul(0.16).toVar();
   const roughness = roughnessOf(float(0.055).add(frost.mul(0.12)).add(cracks.mul(0.15)).add(dust.mul(0.35))).toVar();
   material.colorNode = mix(ice, loose.color, cover);
   material.roughnessNode = mix(roughness, roughnessOf(loose.roughness), snow);
   material.aoNode = mix(1, aoOf(loose.ao), snow);
   const level = cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
   // The shoreline's own normals lean with the bank, which only its snow should show.
-  material.normalNode = applySlope(mix(shallow.slope(swell).mul(0.16), loose.slope, snow), mix(level, normalView, snow).normalize());
+  material.normalNode = applySlope(mix(slope, loose.slope, snow), mix(level, normalView, snow).normalize());
   material.wrapNode = WRAP_TINT.mul(mix(1, aoOf(loose.ao), snow)).mul(cover).mul(flag.sss);
 
   // The sun on the ice. A mirror would show a blinding spot, and a rough sheet a dull
@@ -576,7 +592,7 @@ function createIce(textures, sun, loose) {
     .mul(normalView.dot(low).max(0)).toVar();
   material.shineNode = streak.div(streak.mul(1.1).add(1)).mul(cover.mul(0.85).oneMinus());
   material.glintNode = glints(sun, snow);
-  material.layers = { snow: cover, slope, roughness, view, away };
+  material.layers = { snow: cover, slope: slope.mul(flag.normal), roughness, view, away };
   return material;
 }
 

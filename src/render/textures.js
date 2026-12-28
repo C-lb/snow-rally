@@ -323,5 +323,7 @@ export async function generateTextures(renderer) {
     // Lets the page breathe between sets, so it can still show a way out.
     await new Promise(resolve => setTimeout(resolve));
   }
+  // The lake reads its cracks smeared along the view. This keeps the smear narrow.
+  sets.ice.color.anisotropy = 4;
   return sets;
 }

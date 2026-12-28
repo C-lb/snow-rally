@@ -9,7 +9,7 @@
 
 import { BufferAttribute, BufferGeometry, Frustum, Matrix4, Mesh, Object3D, Sphere, Vector2, Vector3, Vector4 } from 'three/webgpu';
 import {
-  Fn, If, cameraProjectionMatrix, cameraViewMatrix, float, log2, max, positionView, reflector, screenUV, smoothstep,
+  Fn, If, cameraProjectionMatrix, cameraViewMatrix, context, float, log2, max, positionView, reflector, screenUV, smoothstep,
   uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 import { smooth } from '../game/terrain.js';
@@ -230,9 +230,10 @@ export function buildLake(stage, terrain, materials, ground, sky) {
 
   // Without bounces three calls this once per camera and frame, however many passes draw
   // the ice, and the first of them renders.
-  const base = mirror.reflector, draw = base.updateBefore.bind(base);
+  const base = mirror.reflector, draw = base.updateBefore.bind(base), plain = context();
   base.updateBefore = frame => {
     if (!reflecting) return;
+    const { renderer } = frame, { contextNode } = renderer;
     const { shadow } = sun, { autoUpdate, needsUpdate } = shadow;
     const camera = base.getVirtualCamera(frame.camera);
     camera.layers.set(REFLECTED_LAYER);
@@ -241,9 +242,16 @@ export function buildLake(stage, terrain, materials, ground, sky) {
     // The light already puts the sun on the ice, so its picture is taken out.
     const glare = sky.glare.value;
     sky.glare.value = 4;
-    draw(frame);
-    sky.glare.value = glare;
-    Object.assign(shadow, { autoUpdate, needsUpdate });
+    // What a pass adds to every material, such as ambient occlusion read from the
+    // screen, is not for this view of the scene.
+    renderer.contextNode = plain;
+    try {
+      draw(frame);
+    } finally {
+      renderer.contextNode = contextNode;
+      sky.glare.value = glare;
+      Object.assign(shadow, { autoUpdate, needsUpdate });
+    }
     const m = camera.projectionMatrix.elements;
     plane.value.set(m[2], m[6], m[10], m[14]);
     const { width, height } = mirror.value.image;
@@ -264,6 +272,7 @@ export function buildLake(stage, terrain, materials, ground, sky) {
 
   return {
     mesh, update,
+    reflector: base, // for tests
     mirrors: place => awayFrom(cells, place) < SURROUNDINGS,
     get reflecting() { return reflecting; },
     setReflection(enabled, scale = base.resolutionScale) {

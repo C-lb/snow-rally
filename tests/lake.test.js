@@ -19,6 +19,13 @@ function riding(terrain, s, turn = 0, up = 2) {
   return camera;
 }
 
+function build(stage, terrain, chunks) {
+  const ground = new Group(), sky = { sun: new DirectionalLight(new Color(1, 1, 1)), glare: uniform(100) };
+  ground.userData.ice = chunks;
+  const node = uniform(0), materials = { ...fakeMaterials(), roadEnd: {}, ice: { layers: { snow: node, slope: node, roughness: node, view: node, away: node } } };
+  return { lake: buildLake(stage, terrain, materials, ground, sky), materials, sky };
+}
+
 describe.each(PRESETS)('the lake on %s', code => {
   let stage, terrain, grid, chunks, sheet, cells, start, end;
   beforeAll(() => {
@@ -110,10 +117,7 @@ describe.each(PRESETS)('the lake on %s', code => {
   });
 
   test('is mirrored only near it, facing it, and while switched on', () => {
-    const ground = new Group(), sky = { sun: new DirectionalLight(new Color(1, 1, 1)), glare: uniform(100) };
-    ground.userData.ice = chunks;
-    const node = uniform(0), materials = { ...fakeMaterials(), roadEnd: {}, ice: { layers: { snow: node, slope: node, roughness: node, view: node, away: node } } };
-    const lake = buildLake(stage, terrain, materials, ground, sky);
+    const { lake, materials } = build(stage, terrain, chunks);
     const look = camera => { lake.update(camera); return lake.reflecting; };
     const middle = riding(terrain, (start + end) / 2);
     expect(look(middle)).toBe(true);
@@ -123,7 +127,11 @@ describe.each(PRESETS)('the lake on %s', code => {
     lake.setReflection(false);
     expect(look(middle)).toBe(false);
     expect(lake.mesh.visible).toBe(true);
+    expect(lake.reflector.resolutionScale).toBe(0.5);
     lake.setReflection(true, 0.33);
+    expect(lake.reflector.resolutionScale).toBe(0.33);
+    lake.setReflection(true);
+    expect(lake.reflector.resolutionScale).toBe(0.33);
     expect(look(middle)).toBe(true);
     expect(materials.ice.mirrorNode).toBeTruthy();
     lake.dispose();
@@ -137,4 +145,81 @@ test('reflect() reaches everything inside, and leaves its other layers', () => {
   reflect(outer);
   expect(inner.layers.isEnabled(REFLECTED_LAYER)).toBe(true);
   expect(inner.layers.isEnabled(0)).toBe(true);
+});
+
+describe('drawing the reflection', () => {
+  const stage = createStage('pinewood'), terrain = createTerrain(stage);
+  const chunks = Object.values(buildGroundGrid(stage, terrain)).flat().filter(chunk => chunk.ice);
+  const [start, end] = stage.features.lake;
+
+  // Enough of a renderer for three's reflector. render() notes how things stand.
+  function rig({ autoUpdate = true, needsUpdate = true, fail = false } = {}) {
+    const { lake, sky } = build(stage, terrain, chunks), { shadow } = sky.sun, passes = [];
+    Object.assign(shadow, { autoUpdate, needsUpdate });
+    const occluded = { name: 'ambient occlusion' };
+    const renderer = {
+      contextNode: occluded, autoClear: true,
+      getDrawingBufferSize: size => size.set(1000, 600),
+      getRenderTarget: () => null, setRenderTarget() {}, getMRT: () => null, setMRT() {}, clear() {},
+      getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0, getRenderObjectFunction: () => null, setRenderObjectFunction() {},
+      getPixelRatio: () => 1, setPixelRatio() {}, getClearColor: color => color, getClearAlpha: () => 1, setClearColor() {},
+      getScissorTest: () => false, setScissorTest() {}, getScissor: v => v, setScissor() {}, getViewport: v => v, setViewport() {},
+      render(scene, camera) {
+        passes.push({
+          camera, layers: camera.layers.mask, contextNode: renderer.contextNode, glare: sky.glare.value,
+          autoUpdate: shadow.autoUpdate, needsUpdate: shadow.needsUpdate,
+        });
+        if (fail) throw new Error('device lost');
+      },
+    };
+    const camera = riding(terrain, (start + end) / 2);
+    const draw = () => lake.reflector.updateBefore({ renderer, camera, scene: {}, material: { visible: true } });
+    const restored = () => {
+      expect(renderer.contextNode).toBe(occluded);
+      expect(sky.glare.value).toBe(100);
+      expect([shadow.autoUpdate, shadow.needsUpdate]).toEqual([autoUpdate, needsUpdate]);
+      expect(camera.layers.mask).toBe(1);
+    };
+    return { lake, camera, passes, occluded, draw, restored };
+  }
+
+  test('nothing is drawn unless the lake is reflecting', () => {
+    const { lake, camera, passes, draw, restored } = rig();
+    draw();
+    lake.update(riding(terrain, start - 700));
+    draw();
+    lake.setReflection(false);
+    lake.update(camera);
+    draw();
+    expect(passes).toEqual([]);
+    restored();
+  });
+
+  test.each([[true, true], [true, false], [false, true]])('it sees its own layer alone, with shadows held (%s, %s)', (autoUpdate, needsUpdate) => {
+    const { lake, camera, passes, occluded, draw, restored } = rig({ autoUpdate, needsUpdate });
+    lake.update(camera);
+    draw();
+    draw();
+    expect(passes.length).toBe(2);
+    for (const pass of passes) {
+      expect(pass.camera).not.toBe(camera);
+      expect(pass.camera.position.y).toBeCloseTo(-camera.position.y);
+      expect(pass).toMatchObject({ layers: 1 << REFLECTED_LAYER, autoUpdate: false, needsUpdate: false, glare: 4 });
+      expect(pass.contextNode).not.toBe(occluded);
+      expect(pass.contextNode.isContextNode).toBe(true);
+      expect(Object.keys(pass.contextNode.value)).toEqual([]);
+    }
+    // A new one each time would build every material again.
+    expect(passes[1].contextNode).toBe(passes[0].contextNode);
+    restored();
+  });
+
+  // Last, because three's reflector never recovers from this.
+  test('all is put back when the draw fails', () => {
+    const { lake, camera, passes, draw, restored } = rig({ fail: true });
+    lake.update(camera);
+    expect(draw).toThrow('device lost');
+    expect(passes.length).toBe(1);
+    restored();
+  });
 });
