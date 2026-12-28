@@ -1,6 +1,6 @@
 // The game cameras: chase, behind the car, and bonnet, fixed to it.
 //
-//   const view = createCamera(terrain);
+//   const view = createCamera(terrain, room);
 //   view.camera              the PerspectiveCamera to render with
 //   view.mode                'chase' or 'bonnet'
 //   view.cycle()             switch to the other one
@@ -9,7 +9,8 @@
 //   view.update(state, dt)   once per rendered frame, with the interpolated car
 //                            state and the seconds since the last frame
 //
-// The caller sets camera.aspect.
+// The caller sets camera.aspect. `room` keeps the chase camera out of walls: it takes
+// (x, z) and returns {x, z, ceiling}, moved to where there is space.
 
 import { Euler, MathUtils, PerspectiveCamera, Vector3 } from 'three/webgpu';
 
@@ -22,7 +23,7 @@ const CHASE = {
 const BONNET = { x: 0, y: 1.22, z: 0.85, dip: 0.04, sway: 0.6 };
 const NEAR = { chase: 0.5, bonnet: 0.15 };
 
-export function createCamera(terrain) {
+export function createCamera(terrain, room = (x, z) => ({ x, z, ceiling: Infinity })) {
   const camera = new PerspectiveCamera(60, 1, NEAR.chase, 2000);
   const euler = new Euler(0, 0, 0, 'YXZ');
   const target = new Vector3();
@@ -48,14 +49,14 @@ export function createCamera(terrain) {
     baseY = fresh ? state.y : MathUtils.damp(baseY, state.y, CHASE.heightRate, dt);
 
     const distance = CHASE.distance + CHASE.distancePerSpeed * speed;
-    const x = state.x - dirX * distance, z = state.z - dirZ * distance;
+    const { x, z, ceiling } = room(state.x - dirX * distance, state.z - dirZ * distance);
     const wanted = baseY + CHASE.height;
     // Rise early for ground between here and the car, and come down gently.
     const ground = Math.max(
       terrain.height(x, z), terrain.height(state.x - dirX * distance * 0.6, state.z - dirZ * distance * 0.6));
     const needed = Math.max(0, ground + CHASE.clearance - wanted);
     lift = fresh ? needed : MathUtils.damp(lift, needed, needed > lift ? 14 : 3, dt);
-    camera.position.set(x, Math.max(wanted + lift, terrain.height(x, z) + 0.6), z);
+    camera.position.set(x, Math.min(ceiling, Math.max(wanted + lift, terrain.height(x, z) + 0.6)), z);
     camera.up.set(0, 1, 0);
     camera.lookAt(target.set(
       state.x + dirX * CHASE.ahead, baseY + CHASE.lookHeight, state.z + dirZ * CHASE.ahead));

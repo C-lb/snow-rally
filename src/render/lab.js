@@ -6,7 +6,6 @@
 import {
   BoxGeometry,
   BufferAttribute,
-  ConeGeometry,
   CylinderGeometry,
   Group,
   InstancedMesh,
@@ -24,11 +23,12 @@ import { smooth } from '../game/terrain.js';
 import { buildCar } from './carModel.js';
 import { createMaterials, materialFlags } from './materials.js';
 import { createSky } from './sky.js';
+import { buildScatter } from './scatter.js';
 import { applySoftShadow, followShadow } from './softShadow.js';
 import { TILE } from './textures.js';
 
 const FROM_ABOVE = ['ground', 'road', 'bank', 'snowCap', 'ice'];
-const BUILT = ['timber', 'bark', 'stone', 'roofing', 'paintedMetal', 'foliage'];
+const BUILT = ['timber', 'bark', 'stone', 'roofing', 'paintedMetal', 'cladding'];
 const CAR = ['carPaint', 'glass', 'tyre', 'trim'];
 const SPACING = 4.5;
 
@@ -164,14 +164,22 @@ export async function createLab(renderer, textures) {
   views['pole base'] = { from: downSun(pole, 1.5, 2.2, 1.3), to: downSun(pole, 1.2, 0, 0) };
   views['pole tip'] = { from: downSun(pole, 14, 4, 2.5), to: downSun(pole, 24, 0, 0) };
   const wood = [-10, 0, 100];
+  const trees = { pine: [], dead: [], rock: [], grass: [], pole: [], post: [] };
+  const plant = (kind, x, z, variant = 0, scale = 1) => trees[kind].push({ x, y: 0, z, rot: x * 7 + z, scale, variant });
   for (let i = 0; i < 7; i++) {
     const [x, , z] = downSun(wood, (i * 7) % 5, (i - 3) * 3.4, 0);
-    const height = 8 + (i * 5) % 7;
-    add(scaleUv(new CylinderGeometry(0.16, 0.22, height, 10), 1, height), materials.bark, x, height / 2, z);
-    for (let k = 0; k < 3; k++) {
-      add(new ConeGeometry(2.1 - k * 0.55, height * 0.4, 14), materials.foliage, x, height * (0.35 + k * 0.23), z);
-    }
+    plant('pine', x, z, i % 3, 0.7 + (i * 5) % 7 * 0.07);
   }
+  // One of everything in a row.
+  [['pine', 0], ['pine', 1], ['pine', 2], ['dead', 0], ['rock', 0], ['rock', 1], ['rock', 2], ['grass', 0], ['grass', 1], ['pole', 0], ['post', 0]]
+    .forEach(([kind, variant], i) => {
+      const x = 60 + (i < 4 ? i * 7 : 24 + (i - 3) * 3), z = 60;
+      plant(kind, x, z, variant);
+      const near = i < 4 ? 14 : 3.5;
+      views[`${kind} ${variant}`] = { from: [x - near * 0.3, near * 0.25 + 0.4, z - near], to: [x, i < 4 ? 5 : 0.5, z] };
+    });
+  const scatter = buildScatter(trees, materials);
+  scene.add(scatter.group);
   const shady = new Group();
   shady.position.set(...downSun(wood, 14, 0, -0.02));
   shady.rotation.y = bank.rotation.y;
@@ -200,6 +208,9 @@ export async function createLab(renderer, textures) {
     scene, camera, sky, materials, flags: materialFlags, views: Object.keys(views), view,
     softShadow: options => applySoftShadow(sky.sun, options),
     // Call before each render.
-    update: () => followShadow(sky.sun, controls.target),
+    update() {
+      followShadow(sky.sun, controls.target);
+      scatter.update(camera.position);
+    },
   };
 }

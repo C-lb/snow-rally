@@ -9,17 +9,25 @@ import {
   MeshPhysicalNodeMaterial,
   MeshSSSNodeMaterial,
   MeshStandardNodeMaterial,
+  ClampToEdgeWrapping,
+  DataTexture,
   DoubleSide,
+  EqualDepth,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  Vector2,
 } from 'three/webgpu';
 import {
-  BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, cos, diffuseColor, exp2,
-  float, floor, fract, int, ivec2, lightShadowMatrix, lightTargetDirection, log2, materialColor, max, min, mix,
-  normalView, normalWorldGeometry, positionGeometry, positionView, positionViewDirection, positionWorld, reference,
-  sin, smoothstep, step, texture, uint, uniform, uv, vec2, vec3, vec4,
+  BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, context, cos, diffuseColor, exp2,
+  float, floor, fract, frontFacing, int, interleavedGradientNoise, ivec2, lightShadowMatrix, lightTargetDirection, log2,
+  materialColor, max, min, mix, normalView, normalWorldGeometry, positionGeometry, positionLocal, positionPrevious,
+  positionView, positionViewDirection, positionWorld, reference, referenceAttribute, screenCoordinate, sign, sin, smoothstep,
+  step, texture, uint, uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { shadowEdge } from './softShadow.js';
 import { hashCell, hashPair } from './tslNoise.js';
 import { TILE } from './textures.js';
+import { bakeTreeShade } from './treeShade.js';
 
 // Live switches, 0 or 1. Off means a flat value; no shader is rebuilt.
 export const materialFlags = {
@@ -130,6 +138,43 @@ export function facing(tile, { axes = 1, tall = 1, p = positionWorld, normal = n
   };
 }
 
+// ---- Light worked out beforehand ----
+
+// The texture from treeShade.js as nodes, empty until bake() is called.
+function createGroundLight(sun) {
+  const blank = Object.assign(new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1), { needsUpdate: true });
+  const map = texture(blank);
+  const corner = uniform(new Vector2()), size = uniform(new Vector2(1, 1));
+  const read = xz => map.sample(xz.sub(corner).div(size));
+  return {
+    read,
+    // Trees and lamps as bakeTreeShade takes them.
+    bake(trees, lamps) {
+      const { data, width, height, x0, z0, texel } = bakeTreeShade(trees, lamps, sun.direction.value);
+      const baked = new DataTexture(data, width, height);
+      Object.assign(baked, {
+        name: 'ground light', magFilter: LinearFilter, minFilter: LinearMipmapLinearFilter, generateMipmaps: true,
+        wrapS: ClampToEdgeWrapping, wrapT: ClampToEdgeWrapping, needsUpdate: true,
+      });
+      map.value.dispose();
+      map.value = baked;
+      corner.value.set(x0, z0);
+      size.value.set(width * texel, height * texel);
+    },
+  };
+}
+
+// Puts a ground surface under the trees: their shadow far off, less sky close by, and
+// lamplight on the snow.
+const LAMPLIGHT = vec3(1, 0.5, 0.17).mul(1.5);
+function underTrees(material, light) {
+  const here = light.read(positionWorld.xz).toVar();
+  material.distantShadeNode = here.r.oneMinus();
+  material.aoNode = (material.aoNode ?? float(1)).mul(mix(1, here.g.mul(0.62).oneMinus(), flag.ao));
+  material.emissiveNode = LAMPLIGHT.mul(here.b).mul(here.b);
+  return material;
+}
+
 // ---- Snow ----
 
 // Snow scatters light sideways under its surface. On top of three's lighting this
@@ -148,6 +193,8 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     this.wrapNode = null;
     this.glintNode = null;
     this.scatterReachNode = null;
+    this.distantShadeNode = null; // how lit it is where the shadow map ends, 0 to 1
+    this.matte = false; // leaves out all shine, for things drawn over and over
   }
 
   setupLightingModel(builder) {
@@ -157,10 +204,15 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     // three lights its scattering with the surface's shadow, so that term is added below.
     model.useSSS = false;
     const direct = model.direct;
+    if (this.matte) model.indirectSpecular = () => {};
     model.direct = function (input, b) {
-      direct.call(this, input, b);
       const { lightDirection, lightColor, lightNode, reflectedLight } = input;
-      const inside = scatterReachNode ? innerLight(lightNode, lightColor, scatterReachNode).toVar() : lightColor;
+      if (b.material.matte) {
+        reflectedLight.directDiffuse.addAssign(
+          normalView.dot(lightDirection).max(0).mul(lightColor).mul(BRDF_Lambert({ diffuseColor })));
+      } else direct.call(this, input, b);
+      const inside = scatterReachNode
+        ? innerLight(lightNode, lightColor, scatterReachNode, b.material.distantShadeNode).toVar() : lightColor;
       if (scatters) reflectedLight.directDiffuse.addAssign(scattering(b.material, lightDirection).mul(inside));
       if (wrapNode) {
         const lean = normalView.dot(lightDirection);
@@ -190,7 +242,7 @@ function scattering(material, lightDirection) {
 // The light that gets inside the snow: where `reach` is 1 it is read further on, from
 // the map that the light's own shadow has already drawn, in a single filtered tap.
 const REACH = 3; // metres, enough to come out on the sunny side of a bank
-function innerLight(lightNode, lightColor, reach) {
+function innerLight(lightNode, lightColor, reach, distant) {
   const { light, shadowNode, baseColorNode } = lightNode;
   if (!shadowNode || !baseColorNode || lightColor === baseColorNode) return lightColor; // no shadow here
   return Fn(() => {
@@ -199,7 +251,7 @@ function innerLight(lightNode, lightColor, reach) {
     const towards = cameraWorldMatrix.mul(vec4(lightTargetDirection(light), 0)).xyz;
     const at = lightShadowMatrix(light).mul(vec4(positionWorld.add(towards.mul(REACH)), 1)).toVar();
     const spot = vec3(at.x, at.y.oneMinus(), at.z.add(reference('bias', 'float', shadow))).toVar();
-    const lit = mix(texture(shadowMap.depthTexture, spot.xy).compare(spot.z), 1, shadowEdge(spot.xy));
+    const lit = mix(texture(shadowMap.depthTexture, spot.xy).compare(spot.z), distant ?? 1, shadowEdge(spot.xy));
     return mix(lightColor, baseColorNode.mul(mix(1, lit, reference('intensity', 'float', shadow))), reach);
   })();
 }
@@ -315,7 +367,7 @@ function setGlow(material, sun, thin, reach = float(1)) {
   material.thicknessPowerNode = float(3);
   material.thicknessScaleNode = float(1);
   material.thicknessAttenuationNode = float(0.22);
-  material.scatterReachNode = reach;
+  material.scatterReachNode = reach; // null: the surface's own shadow will do
   return material;
 }
 
@@ -425,8 +477,9 @@ function createIce(textures, sun) {
 
 // ---- Structures ----
 
-// A built surface with uvs in metres, and snow lying on whatever faces up.
-function createStructure(textures, name, { tint = null } = {}) {
+// A built surface with uvs in metres, and snow lying on whatever faces up, or where
+// `lying` says. `sky` is how much of the sky reaches it.
+function createStructure(textures, name, { tint = null, lying: where = null, sky = null } = {}) {
   const set = textures[name];
   const at = uv();
   const base = colorAt(set, at.div(TILE[name]));
@@ -435,7 +488,7 @@ function createStructure(textures, name, { tint = null } = {}) {
   const grime = mix(1, orm.r.mul(0.25).add(0.75), flag.ao); // gathers in the joints
   const lying = layer(TILE.snow * 0.6, 0);
   const snowRelief = reliefAt(textures.snow, lying.at);
-  const cover = settled(textures);
+  const cover = where ?? settled(textures);
   const bare = cover.oneMinus();
 
   const material = new SnowMaterial({ name });
@@ -447,26 +500,173 @@ function createStructure(textures, name, { tint = null } = {}) {
   material.roughnessNode = roughnessOf(mix(orm.g, 0.86, cover));
   material.metalnessNode = orm.b.mul(bare);
   material.aoNode = aoOf(mix(orm.r, 1, cover));
+  if (sky) material.aoNode = material.aoNode.mul(sky);
   material.normalNode = applyUvSlope(
     rise.u.mul(bare), rise.v.mul(bare), at, lying.slope(snowRelief).mul(cover).mul(0.8));
   material.wrapNode = WRAP_TINT.mul(cover).mul(flag.sss);
   return material;
 }
 
-// Needles: dark, streaked, letting a little light through, white on top.
-function createFoliage(textures) {
-  const material = new SnowMaterial({ name: 'foliage', side: DoubleSide });
-  const streaks = facing(0.45, { tall: 2 });
-  const needles = streaks.relief(textures.bark);
-  const stand = blotch(textures.snow, positionWorld.xz.div(29)); // varies from tree to tree
-  const tuft = mix(0.5, needles.height, flag.noise).toVar();
-  const cover = settled(textures, 0.55, 0.75);
-  const green = mix(color(0x14261d), color(0x35503a), tuft.mul(0.7).add(stand.sub(0.5).mul(0.9)).clamp());
-  material.colorNode = mix(green, vec3(0.85, 0.91, 0.97), cover);
-  material.roughnessNode = roughnessOf(mix(0.72, 0.88, cover));
-  material.aoNode = aoOf(streaks.read(textures.bark.orm).r);
-  material.normalNode = applySlope(needles.slope.mul(mix(1.1, 0.2, cover)));
-  material.wrapNode = mix(vec3(0.5, 0.8, 0.3), WRAP_TINT, cover).mul(flag.sss);
+// ---- Plants ----
+
+// What moving plants need to know, set once a frame by scatter.js: where the viewer
+// is, and the time in seconds now and at the frame before.
+const createAir = () => ({ eye: uniform(new Vector2()), now: uniform(0), before: uniform(0) });
+
+// Every instance carries `root`: where it stands, and a random number from 0 to 1.
+const root = /*@__PURE__*/ referenceAttribute('root', 'vec4');
+
+export const FADE = { detail: [112, 128], end: [560, 600], small: [66, 80] }; // metres from the viewer
+
+// Moves an instance by `bend(height, time)`, and tells the velocity output how it
+// stood a frame ago. Its own matrix never moves, so the place in the list it had then
+// doesn't matter. `shrink` lets it sink into the snow as it goes out of range.
+const swaying = (air, bend, { shrink = false } = {}) => Fn((_, builder) => {
+  const rest = positionLocal.toVar();
+  if (shrink) {
+    const away = root.xz.distance(air.eye);
+    rest.assign(root.xyz.add(rest.sub(root.xyz).mul(smoothstep(FADE.small[1], FADE.small[0], away))));
+  }
+  const height = rest.y.sub(root.y).max(0).toVar();
+  if (builder.needsPreviousData()) positionPrevious.assign(bend ? rest.add(bend(height, air.before)) : rest);
+  return bend ? rest.add(bend(height, air.now)) : rest;
+})();
+
+// A trunk leans with the gusts, a tree at a time, and its boughs bob.
+const WIND = [0.8, 0.6];
+const treeBend = boughs => (height, time) => {
+  const t = time.add(root.w.mul(40)).toVar();
+  const gust = sin(t.mul(0.37).add(root.x.mul(0.02))).mul(0.5).add(0.6);
+  const lean = sin(t.mul(1.25)).mul(0.6).add(sin(t.mul(2.1)).mul(0.25)).add(0.5).mul(gust).mul(height.mul(height)).mul(0.00085);
+  const out = positionGeometry.xz.length();
+  const bob = boughs ? sin(t.mul(2.3).add(positionGeometry.y.mul(1.7)).add(positionGeometry.x.mul(1.3))).mul(gust).mul(out.mul(out)).mul(0.0065) : 0;
+  return vec3(lean.mul(WIND[0]), bob, lean.mul(WIND[1]));
+};
+
+// Needles, wood and the snow on them, in one material: see plants.js for `look`.
+// `fade` is 'full' for the detailed trees, 'near' for the same where they are giving way
+// to the simple ones, 'far' for simple ones that are coming or going, or null. While
+// they change over, the two share out the pixels between them.
+function createTree(textures, sun, air, light, fade = null) {
+  const material = new SnowMaterial({ name: 'tree', side: DoubleSide });
+  material.matte = true;
+  const look = attribute('look', 'vec4');
+  const chance = varying(root.w), base = root.xz, up = varying(positionLocal.y.sub(root.y));
+  const above = float(frontFacing).toVar();
+
+  // Needles sweep outwards and forwards from the middle of the bough, on both sides.
+  const at = uv();
+  const across = at.x.abs().toVar();
+  const strand = vec2(at.y.sub(across).mul(2.6), at.y.add(across).mul(0.55)).add(chance.mul(3)).toVar();
+  // Single needles are too fine to see on the simple trees, and cost a texture read.
+  const close = fade === 'near' || fade === 'full';
+  const needles = close ? reliefAt(textures.bark, strand) : null;
+  const tuft = close ? mix(0.5, needles.height, flag.noise).toVar() : float(0.5);
+  const clump = blotch(textures.snow, vec2(at.x, at.y).mul(0.42).add(chance.mul(7))).toVar();
+
+  const wood = look.z.toVar(), open = look.y.toVar();
+  const load = look.x.mul(above).add(chance.sub(0.5).mul(0.22)).toVar();
+  const cover = smoothstep(0.42, 0.6, load.add(clump.sub(0.5).mul(0.75)).add(tuft.sub(0.5).mul(0.22))).toVar();
+  // Tips are lighter than the old needles inside, and no two trees are quite alike.
+  const old = mix(vec3(0.008, 0.02, 0.016), vec3(0.014, 0.022, 0.014), chance);
+  const young = mix(vec3(0.02, 0.068, 0.055), vec3(0.042, 0.075, 0.045), fract(chance.mul(7.3)));
+  const green = mix(old, young, tuft.mul(0.85).add(open.mul(0.55)).sub(0.42).clamp());
+  const brown = mix(vec3(0.028, 0.02, 0.015), vec3(0.15, 0.115, 0.085), tuft);
+  const bare = mix(green, brown, wood);
+  material.colorNode = mix(bare, vec3(0.84, 0.905, 0.97), cover).mul(mix(0.7, 1, open));
+  material.roughnessNode = roughnessOf(mix(0.78, 0.88, cover));
+  material.aoNode = mix(1, open.mul(mix(0.6, 1, tuft)).mul(above.mul(0.45).add(0.55)), flag.ao);
+  if (close) material.normalNode = applyUvSlope(needles.u.mul(cover.oneMinus()).mul(0.9), needles.v.mul(cover.oneMinus()).mul(0.4), at, vec3(0));
+  // Low sun shines through the needle tips and the snow on them.
+  material.wrapNode = mix(vec3(0.3, 0.42, 0.22).mul(wood.oneMinus()), WRAP_TINT, cover).mul(open).mul(flag.sss);
+  setGlow(material, sun, mix(0.12, 0.6, cover).mul(open).mul(wood.oneMinus()), null);
+
+  material.positionNode = swaying(air, treeBend(true));
+  // Past the shadow map the trees between it and the sun shade its lower part.
+  const upwind = base.add(sun.direction.xz.normalize().mul(6));
+  material.distantShadeNode = mix(varying(light.read(upwind).level(0).r).oneMinus(), 1, smoothstep(1, 11, up));
+  const away = varying(root.xz.distance(air.eye)).toVar();
+  const grain = interleavedGradientNoise(screenCoordinate.xy);
+  const simple = smoothstep(...FADE.detail, away);
+  if (close) {
+    // Cuts each bough into twigs that sweep outwards and forwards. They are ragged with
+    // needles, no two alike, and where snow lies thick it bridges the gaps. They close
+    // up with distance, before they get too fine for the screen.
+    const row = at.y.sub(across.mul(0.8)).mul(8.5).add(chance.mul(5)).add(clump.mul(1.6)).toVar();
+    const lone = fract(sin(floor(row).mul(12.99).add(sign(at.x).mul(3.1))).mul(437.5));
+    const twig = fract(row).sub(0.5).abs().mul(2);
+    const width = lone.mul(0.55).add(1.42).sub(look.w.mul(1.75)).add(tuft.sub(0.5).mul(0.9)).add(cover.mul(0.3));
+    const kept = twig.lessThan(mix(width, float(1.15).sub(look.w.mul(0.3)), smoothstep(40, 90, away)))
+      .or(wood.greaterThan(0.5)).or(open.lessThan(0.2));
+    return cutOut(material, fade === 'near' ? kept.and(grain.greaterThanEqual(simple)) : kept);
+  } else if (fade === 'far') {
+    material.maskNode = grain.lessThan(simple).and(grain.greaterThanEqual(smoothstep(...FADE.end, away)));
+  }
+  return material;
+}
+
+// Shapes that are cut out pixel by pixel hide nothing until their shader has run, and
+// boughs lie many deep. So these are drawn twice: `material.first` leaves only their
+// depth, for next to nothing, and then what is in front is shaded, once.
+function cutOut(material, kept) {
+  const same = context({ invariant: true }); // or the two would differ by a hair
+  const first = new MeshBasicNodeMaterial({ name: `${material.name} depth`, side: material.side, colorWrite: false });
+  Object.assign(first, { positionNode: material.positionNode, maskNode: kept, contextNode: same });
+  return Object.assign(material, { first, contextNode: same, depthFunc: EqualDepth, depthWrite: false });
+}
+
+// Only ever drawn into the shadow map. It stands a little behind the tree it is for,
+// seen from the sun, so that the tree doesn't shade itself in stripes.
+function createTreeShadow(sun, air) {
+  const material = new MeshBasicNodeMaterial({ name: 'tree shadow', side: DoubleSide });
+  const lean = treeBend(false);
+  material.positionNode = swaying(air, (height, time) =>
+    lean(height, time).sub(sun.direction.mul(smoothstep(0.3, 1.6, height).mul(0.32))));
+  return material;
+}
+
+// Weathered boulders, with snow on top.
+function createRock(textures, air) {
+  const material = new SnowMaterial({ name: 'rock' });
+  const near = facing(1.5, { axes: 2 });
+  const grain = near.relief(textures.snow);
+  const broad = blotch(textures.snow, positionWorld.xz.add(positionWorld.y).div(3.1));
+  const cover = settled(textures, 0.52, 0.55);
+  const stone = mix(vec3(0.07, 0.075, 0.085), vec3(0.27, 0.265, 0.26), mix(0.5, grain.height, flag.noise).mul(0.75).add(broad.sub(0.5).mul(0.9)).add(0.1).clamp());
+  const low = varying(positionLocal.y.sub(root.y));
+  material.colorNode = mix(stone, vec3(0.87, 0.92, 0.97), cover);
+  material.roughnessNode = roughnessOf(mix(0.82, 0.86, cover));
+  material.aoNode = mix(1, smoothstep(-0.1, 0.5, low).mul(0.5).add(0.5), flag.ao);
+  material.normalNode = applySlope(grain.slope.mul(mix(3.2, 0.7, cover)));
+  material.wrapNode = WRAP_TINT.mul(cover).mul(flag.sss);
+  material.positionNode = swaying(air, null, { shrink: true });
+  return material;
+}
+
+function createGrass(air) {
+  const material = new SnowMaterial({ name: 'grass', side: DoubleSide });
+  const chance = varying(root.w), look = attribute('look', 'vec4'), along = uv().y;
+  const straw = mix(vec3(0.25, 0.17, 0.08), vec3(0.42, 0.33, 0.19), chance);
+  material.colorNode = mix(straw.mul(0.55), straw, along);
+  material.roughnessNode = roughnessOf(0.8);
+  material.aoNode = mix(1, look.y, flag.ao);
+  material.wrapNode = vec3(1, 0.8, 0.45).mul(flag.sss);
+  material.positionNode = swaying(air, (height, time) => {
+    const t = time.mul(2.4).add(root.x.mul(0.5)).add(root.w.mul(5));
+    const push = sin(t).mul(0.5).add(sin(t.mul(2.7)).mul(0.25)).add(0.35).mul(height.mul(height)).mul(0.35);
+    return vec3(push.mul(WIND[0]), 0, push.mul(WIND[1]));
+  }, { shrink: true });
+  return material;
+}
+
+// Orange snow poles with a reflecting band near the top.
+function createPole(air) {
+  const material = new MeshStandardNodeMaterial({ name: 'pole' });
+  const y = positionGeometry.y;
+  const band = smoothstep(1.3, 1.31, y).mul(smoothstep(1.5, 1.49, y));
+  material.colorNode = mix(vec3(0.62, 0.1, 0.012), vec3(0.85, 0.87, 0.9), band);
+  material.roughnessNode = roughnessOf(mix(0.55, 0.3, band));
+  material.positionNode = swaying(air, null, { shrink: true });
   return material;
 }
 
@@ -547,26 +747,48 @@ export function createMaterials(textures, sun) {
   const loose = looseSnow(textures); // shared, so that banks run into the ground without a seam
   const crest = attribute('crest', 'float');
   const thickness = mix(0.5, loose.height, flag.noise);
+  const light = createGroundLight(sun), air = createAir();
 
   // Ground is a sheet, so both its sides have to be in the shadow map. With only the
   // far side, a bank's foot casts its shadow from the foot itself and light gets by.
   const sheet = material => Object.assign(material, { shadowSide: DoubleSide });
 
   return {
-    ground: sheet(setSnow(named('ground'), loose, sun)),
-    road: createRoad(textures, sun),
+    ground: sheet(underTrees(setSnow(named('ground'), loose, sun), light)),
+    road: underTrees(createRoad(textures, sun), light),
     // `crest` is 1 along the top of a bank and 0 at its edges.
-    bank: sheet(setGlow(setSnow(named('bank'), loose, sun), sun,
-      crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest))),
+    bank: sheet(underTrees(setGlow(setSnow(named('bank'), loose, sun), sun,
+      crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)), light)),
     snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun), sun, float(0.5)),
-    ice: createIce(textures, sun),
+    ice: underTrees(createIce(textures, sun), light),
 
     timber: createStructure(textures, 'timber'),
     bark: createStructure(textures, 'bark'),
     stone: createStructure(textures, 'stone'),
     roofing: createStructure(textures, 'roofing'),
     paintedMetal: createStructure(textures, 'paintedMetal', { tint: 0x8f1d16 }),
-    foliage: createFoliage(textures),
+    paintedWhite: createStructure(textures, 'paintedMetal', { tint: 0xd9d9d2 }),
+    paintedDark: createStructure(textures, 'paintedMetal', { tint: 0x11151b }),
+    cladding: createStructure(textures, 'timber', { tint: 0xb04a34 }), // boards painted red long ago
+    // Indoors, or as good as: no snow lies there, and little of the sky reaches in.
+    indoors: createStructure(textures, 'timber', { lying: float(0), sky: attribute('sky', 'float') }),
+    deck: createStructure(textures, 'timber', {
+      // Snow carried in on wheels, thinning out from either end.
+      lying: smoothstep(0.42, 0.75, attribute('snowy', 'float').add(blotch(textures.snow, uv().div(vec2(1.1, 3.7))).sub(0.5))),
+      sky: attribute('sky', 'float'),
+    }),
+    window: createLamp({ name: 'window', color: 0x20130a, emissive: 0xff9a3c, emissiveIntensity: 2.4 }, 0.25),
+
+    tree: createTree(textures, sun, air, light),
+    treeFull: createTree(textures, sun, air, light, 'full'),
+    treeNear: createTree(textures, sun, air, light, 'near'),
+    treeFar: createTree(textures, sun, air, light, 'far'),
+    treeShadow: createTreeShadow(sun, air),
+    rock: createRock(textures, air),
+    grass: createGrass(air),
+    pole: createPole(air),
+    post: Object.assign(createStructure(textures, 'timber'), { name: 'post', positionNode: swaying(air, null, { shrink: true }) }),
+    air, groundLight: light,
 
     carPaint: createCarPaint(textures, 'paint', 0x7e1206),
     carAccent: createCarPaint(textures, 'accent', 0x14213a),

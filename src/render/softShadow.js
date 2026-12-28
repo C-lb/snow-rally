@@ -6,7 +6,7 @@
 
 import { DoubleSide } from 'three/webgpu';
 import {
-  Fn, If, Loop, cos, float, int, interleavedGradientNoise, ivec2, max, mix, normalWorldGeometry, screenCoordinate, sin,
+  Fn, If, Loop, bool, cos, float, int, interleavedGradientNoise, ivec2, max, mix, normalWorldGeometry, screenCoordinate, sin,
   smoothstep, sqrt, texture, textureLoad, uniform, vec2,
 } from 'three/tsl';
 import { BOX, RANGE, snapToTexels } from './shadowBox.js';
@@ -18,9 +18,13 @@ const WIDEST = 1.3; // blur radius in metres
 const NARROWEST = vec2(0.05, 0.012); // the same across and up the light, about a texel
 const TEXEL = 0.08; // metres, a little over the wide side of one
 const BIAS = 0.05; // metres along the light; nothing closer than this casts a shadow
+const LEAF_TAPS = 4, LEAF_BLUR = vec2(0.12, 0.06); // for leaves, in metres across and up the light
 const SEARCH_TAPS = { 8: 8, 16: 8, 32: 16 };
 
 const PER_METRE = vec2(1 / (2 * BOX.half), 1 / (BOX.above + BOX.below));
+
+// Objects on this layer alone are drawn into the shadow map and nowhere else.
+export const SHADOW_LAYER = 1;
 
 const rigs = new WeakMap(); // light -> its settings, as uniforms
 
@@ -41,7 +45,19 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
   // What faces away from the sun is in shade whatever the map says. The bias looks it
   // up from in front of its own surface, which can be out in the light. Leaves are
   // thin enough for light to come through, so they go by the map alone.
-  const facing = material.side === DoubleSide ? float(1) : normalWorldGeometry.dot(towards).toVar();
+  const leaves = material.side === DoubleSide;
+  const facing = leaves ? float(1) : normalWorldGeometry.dot(towards).toVar();
+  const leafLight = () => {
+    const angle = interleavedGradientNoise(screenCoordinate.xy).add(turn).mul(Math.PI * 2);
+    const spoke = vec2(cos(angle), sin(angle)).toVar();
+    let sum = float(0);
+    for (let k = 0; k < LEAF_TAPS; k++) {
+      const off = vec2(...[[1, 0], [0, 1], [-1, 0], [0, -1]][k]);
+      const out = vec2(spoke.x.mul(off.x).sub(spoke.y.mul(off.y)), spoke.y.mul(off.x).add(spoke.x.mul(off.y)));
+      sum = sum.add(texture(depthTexture, at.add(out.mul(LEAF_BLUR).mul(Math.sqrt((k + 0.5) / LEAF_TAPS)).mul(PER_METRE))).compare(depth));
+    }
+    return sum.div(LEAF_TAPS);
+  };
 
   If(edge.greaterThanEqual(1), () => {
     // Past the map, which is much of the view.
@@ -49,7 +65,11 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
     lit.assign(0);
   }).ElseIf(soft.equal(0), () => {
     lit.assign(texture(depthTexture, at).compare(depth));
+  }).ElseIf(bool(leaves), () => {
+    // Boughs are too busy to show how soft a shadow is, and there are a lot of them.
+    lit.assign(leafLight());
   }).Else(() => {
+    if (leaves) return;
     const angle = interleavedGradientNoise(screenCoordinate.xy).add(turn).mul(Math.PI * 2).toVar();
     const spoke = vec2(cos(angle), sin(angle)).toVar();
     const found = float(0).toVar(), nearness = float(0).toVar();
@@ -91,7 +111,8 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
   });
 
   // Bumps on a slope that is just turning away still catch light, so it goes gently.
-  return mix(lit.mul(smoothstep(0, 0.08, facing)), 1, edge);
+  // Past the map, a material can say for itself how much light it is in.
+  return mix(lit.mul(smoothstep(0, 0.08, facing)), material.distantShadeNode ?? 1, edge);
 });
 
 // Gives a directional light its shadow. Call it again at any time to change `taps`
@@ -113,6 +134,7 @@ export function applySoftShadow(sun, { taps, soft, turn } = {}) {
     Object.assign(shadow.camera, {
       left: -BOX.half, right: BOX.half, top: BOX.above, bottom: -BOX.below, near: 0, far: RANGE,
     });
+    shadow.camera.layers.enable(SHADOW_LAYER);
     shadow.camera.updateProjectionMatrix();
     shadow.bias = -BIAS / RANGE;
     shadow.normalBias = 0.04;

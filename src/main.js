@@ -3,6 +3,7 @@ import { copyState, createCar, createState, interpolateState } from './game/car.
 import { createColliders } from './game/colliders.js';
 import { createRecorder, parseGhost } from './game/ghost.js';
 import { createRace, START_S } from './game/race.js';
+import { addSceneryColliders, bridgeRoom, placeScenery } from './game/scenery.js';
 import { createStage } from './game/stage.js';
 import { createStorage } from './game/storage.js';
 import { createTerrain } from './game/terrain.js';
@@ -14,8 +15,10 @@ import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
 import { createMaterials } from './render/materials.js';
 import { createRenderer } from './render/renderer.js';
+import { buildScatter, settle, treeOutlines } from './render/scatter.js';
 import { createSky } from './render/sky.js';
 import { applySoftShadow, followShadow } from './render/softShadow.js';
+import { buildStructures } from './render/structures.js';
 import { chooseBearing } from './render/sunPath.js';
 import { generateTextures } from './render/textures.js';
 import { MAX_FRAME, startLoop, STEP } from './loop.js';
@@ -70,6 +73,34 @@ async function startLab(renderer, textures) {
   }, stopped);
 }
 
+// Lets the page draw and answer between long pieces of work.
+const breathe = () => new Promise(resolve => setTimeout(resolve));
+
+// The ground and all that stands on it. How long each part took, in milliseconds, is
+// left in window.__rally.loadTimes.
+async function buildWorld(stage, terrain, materials, scene) {
+  const times = window.__rally.loadTimes = {};
+  const timed = async (name, work) => {
+    const start = performance.now();
+    const result = work();
+    times[name] = Math.round(performance.now() - start);
+    await breathe();
+    return result;
+  };
+  const colliders = createColliders();
+  const ground = await timed('ground', () => buildGround(stage, terrain, materials));
+  const placements = await timed('placement', () => placeScenery(stage, terrain));
+  await timed('settling', () => {
+    addSceneryColliders(placements, colliders);
+    settle(placements, ground);
+  });
+  const structures = await timed('structures', () => buildStructures(stage, terrain, materials, colliders));
+  await timed('tree shade', () => materials.groundLight.bake(treeOutlines(placements), structures.userData.lamps));
+  const scatter = await timed('scatter', () => buildScatter(placements, materials));
+  scene.add(ground, structures, scatter.group);
+  return { scatter, structures, colliders };
+}
+
 async function startScene(renderer, textures) {
   const params = new URLSearchParams(location.search);
   const stage = createStage(params.get('stage') ?? '');
@@ -81,11 +112,11 @@ async function startScene(renderer, textures) {
   renderer.shadowMap.enabled = true;
   applySoftShadow(sun, { taps: 16 });
   const materials = createMaterials(textures, sky.uniforms);
-  const view = createCamera(terrain);
+  const { scatter, structures, colliders } = await buildWorld(stage, terrain, materials, scene);
+  const view = createCamera(terrain, bridgeRoom(structures.userData.plan));
   const { camera } = view;
-  scene.add(buildGround(stage, terrain, materials));
 
-  const car = createCar(terrain, createColliders());
+  const car = createCar(terrain, colliders);
   const model = buildCar(materials);
   scene.add(model.group);
   const before = createState(); // the car one step ago
@@ -195,6 +226,9 @@ async function startScene(renderer, textures) {
     restart();
     return { ok: true, code, saved };
   };
+  let windTime = null; // seconds, or null to follow the clock
+  window.__rally.holdWind = seconds => { windTime = seconds; };
+  Object.assign(window.__rally, { scene, camera, materials, scatter, structures });
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;
     if (fly) s = previous = at;
@@ -244,6 +278,7 @@ async function startScene(renderer, textures) {
         readout(race, rival, result?.note);
       }
       aimShadow();
+      scatter.update(camera.position, windTime ?? now / 1000);
       renderer.render(scene, camera);
     },
     stopped,
