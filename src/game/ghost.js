@@ -20,11 +20,15 @@ const EPSILON = 1e-6;
 const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places + 0; // + 0 turns -0 into 0
 const countFor = time => Math.max(1, Math.ceil(time * RATE - EPSILON) + 1);
 
+// Anything but spaces, characters that draw nothing, and the blank braille cell.
+const VISIBLE = /[^\p{Cc}\p{Z}\p{Default_Ignorable_Code_Point}\ufff9-\ufffb\u2800]/u;
+
 // A name as it is kept: no control characters, trimmed, at most 24 characters.
-// '' if nothing is left.
+// '' if there is nothing to see in what is left.
 export function cleanName(name) {
   if (typeof name !== 'string') return '';
-  return Array.from(name.replace(/\p{Cc}/gu, '').trim()).slice(0, NAME_MAX).join('').trim();
+  const kept = Array.from(name.replace(/\p{Cc}/gu, '').trim()).slice(0, NAME_MAX).join('').trim();
+  return VISIBLE.test(kept) ? kept : '';
 }
 
 // Call push(race.time, car.state) every fixed step from the countdown to the

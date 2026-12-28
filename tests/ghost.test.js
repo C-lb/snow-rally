@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { createCar } from '../src/game/car.js';
 import { createColliders } from '../src/game/colliders.js';
-import { createRecorder, parseGhost, sampleGhost } from '../src/game/ghost.js';
+import { cleanName, createRecorder, parseGhost, sampleGhost } from '../src/game/ghost.js';
 import { createRace, START_S } from '../src/game/race.js';
 import { createStage, normaliseCode } from '../src/game/stage.js';
 import { createStorage } from '../src/game/storage.js';
@@ -226,6 +226,22 @@ describe('storage', () => {
     expect(storage.getRival('pinewood')).toBeNull();
   });
 
+  test('an imported rival gives way to your best where there is no import, and comes back where there is', () => {
+    const storage = createStorage(fake());
+    storage.saveImport(fast);
+    storage.settings.rival = 'import';
+    expect(storage.rivalKind('long lake')).toBe('best');
+    expect(storage.getRival('long lake')).toBeNull();
+    const own = { ...slow, code: 'long lake' };
+    storage.saveBest(own);
+    expect(storage.getRival('long lake')).toEqual(own);
+    expect(storage.settings.rival).toBe('import');
+    expect(storage.rivalKind('pinewood')).toBe('import');
+    expect(storage.getRival('pinewood')).toEqual(fast);
+    storage.settings.rival = 'none';
+    expect(storage.rivalKind('long lake')).toBe('none');
+  });
+
   test('says when it could not save, and still has the run until reload', () => {
     const storage = createStorage(fake({ fail: { set: true } }));
     expect(storage.saveBest(fast)).toBe('failed');
@@ -369,4 +385,23 @@ test('a scripted run finishes, saves, reloads and replays within 5cm', () => {
   }
   console.log(`replay: worst ${(worst * 100).toFixed(2)}cm over ${path.length} steps`);
   expect(worst).toBeLessThan(0.05);
+});
+
+describe('cleanName', () => {
+  test.each([
+    ['zero-width spaces', '\u200b\u200b'], ['joiners', '\u200d\u200c\u2060'], ['a byte order mark', '\ufeff'],
+    ['soft hyphens', '\u00ad'], ['direction marks', '\u200f\u202e\u2066'], ['Hangul fillers', '\u3164\u115f\uffa0'],
+    ['variation selectors', '\ufe0f'], ['tags', '\u{e0041}\u{e0042}'], ['a blank braille cell', '\u2800'],
+    ['spaces between them', '\u200b \u00a0\u3000\u200b'], ['more of them than fit', `${'\u200b'.repeat(24)}Ann`],
+  ])('is blank for a name of only %s', (_, name) => {
+    expect(cleanName(name)).toBe('');
+  });
+
+  test.each(['👩‍🚀', '👨‍👩‍👧', '❤️', 'محمد', 'שרה', '\u200fשרה', 'می‌خواهم', 'Zoë', '한', '.'])('leaves %s as it is', name => {
+    expect(cleanName(name)).toBe(name);
+  });
+
+  test('a ghost file without a visible name is refused, as one with a blank name is', () => {
+    expect(parseGhost(JSON.stringify({ ...ghost(), name: '\u200b' })).ok).toBe(false);
+  });
 });

@@ -42,7 +42,7 @@ export function createResults(game, { restart, quit }) {
 
     // The rival, or your best before this run if you had none.
     const other = game.rival ?? previous;
-    against.replaceChildren(...(!other ? [] : other === game.rival && game.storage.settings.rival === 'import'
+    against.replaceChildren(...(!other ? [] : other === game.rival && game.storage.rivalKind(ghost.code) === 'import'
       ? ['Against ', named(other.name)] : ['Against your best']));
     rows.replaceChildren(...compareSectors(ghost.sectors, other?.sectors).map(row => element('tr', {},
       element('th', { scope: 'row' }, row.sector === 4 ? 'Finish' : String(row.sector)),

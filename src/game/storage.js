@@ -10,7 +10,9 @@
 //   storage.saveBest(ghost)      'saved' as the new best, 'slower' (a tie is), or 'failed'
 //   storage.getImport(code)      the imported ghost for a stage, or null
 //   storage.saveImport(ghost)    'saved' or 'failed'; replaces any earlier import
-//   storage.getRival(code)       the ghost settings.rival asks for, or null
+//   storage.rivalKind(code)      settings.rival as it works out on a stage: 'import' is
+//                                'best' where there is no import
+//   storage.getRival(code)       that ghost, or null
 //   storage.canSave             whether anything will be here after a reload
 //   storage.settings             {name, quality, muted, rival}; assign to change
 
@@ -114,10 +116,13 @@ export function createStorage(backend = browserStorage()) {
     });
   }
 
+  const rivalKind = code => (settings.rival === 'import' && !getImport(code) ? 'best' : settings.rival);
+
   function getRival(code) {
-    if (settings.rival === 'best') return getBest(code);
-    return settings.rival === 'import' ? getImport(code) : null;
+    const kind = rivalKind(code);
+    if (kind === 'best') return getBest(code);
+    return kind === 'import' ? getImport(code) : null;
   }
 
-  return { getBest, saveBest, getImport, saveImport, getRival, settings, canSave: trySaving() };
+  return { getBest, saveBest, getImport, saveImport, rivalKind, getRival, settings, canSave: trySaving() };
 }

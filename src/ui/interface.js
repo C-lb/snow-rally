@@ -61,9 +61,9 @@ export function createInterface(root, game) {
 
   function open(name) {
     current = name;
-    // A paused game with nothing on screen would look broken.
-    insist = name === 'menu' || name === 'pause';
-    input.clear();
+    // A game that has stopped with nothing on screen would look broken.
+    insist = name !== 'drive';
+    input.setDriving(name === 'drive');
     screens[name]?.refresh();
     screens[name]?.element.firstElementChild.scrollTo(0, 0);
     arrange();

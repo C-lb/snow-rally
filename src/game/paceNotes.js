@@ -3,21 +3,38 @@
 const AHEAD = 3; // seconds of warning at the speed now
 const SLOWEST = 12; // m/s that the warning is worked out for at the least
 const CLOSE = 80; // metres after one bend starts that the next still belongs with it
-const LINGER = 10; // metres into a bend that its note stays, unless the next is due
+const LINGER = 10; // metres into a bend that its note stays, unless the next is close
+
+// For bends that take longer than that to slow down for. The braking is gentler than
+// the car can do, for a driver who is less than perfect.
+const CORNER_SPEEDS = [10, 11.5, 13.5, 16.5, 20, Infinity]; // m/s, for grades 1 to 6
+const REACTION = 1; // seconds
+const BRAKING = 5.5, BRAKING_ON_ICE = 2.5; // m/s²
 
 // Reads out the notes of a stage, in the order they come:
 //
-//   const reader = createPaceReader(stage.notes);
+//   const reader = createPaceReader(stage.notes, stage.features.lake);
 //   reader.read(s, speed)   [], [note] or [note, the one after it]
 //
-// s is the distance down the road. A note that has been shown stays until the car
-// reaches its bend, however much it brakes for it. The list is the same object until
-// something in it changes.
-export function createPaceReader(notes) {
+// s is the distance down the road, and the second argument the stretch of it that is
+// ice. A note that has been shown stays until the car reaches its bend, however much it
+// brakes for it. The list is the same object until something in it changes.
+export function createPaceReader(notes, [iceFrom, iceTo] = [0, 0]) {
   let next = 0; // the first note not driven past
   let shown = -1; // the last one shown
   let last = -Infinity;
   let list = [];
+
+  // Whether a car at s must hear of a note by now to slow down in time. With another
+  // bend before it, that is only so if slowing for that one won't be enough.
+  function needed(i, s, speed) {
+    const before = notes[i - 1], waiting = before?.s > s;
+    const v = waiting ? Math.min(speed, CORNER_SPEEDS[before.grade - 1]) : speed;
+    const from = (waiting ? before.s : s) + v * REACTION, to = notes[i].s;
+    const room = Math.max(0, to - from);
+    const ice = Math.max(0, Math.min(to, iceTo) - Math.max(from, iceFrom));
+    return v ** 2 > CORNER_SPEEDS[notes[i].grade - 1] ** 2 + 2 * (BRAKING * (room - ice) + BRAKING_ON_ICE * ice);
+  }
 
   function read(s, speed) {
     if (s < last) {
@@ -26,14 +43,17 @@ export function createPaceReader(notes) {
     }
     last = s;
     const sight = s + Math.max(speed, SLOWEST) * AHEAD;
-    const due = i => i < notes.length && (i <= shown || notes[i].s <= sight);
-    while (next < notes.length && notes[next].s <= s && (due(next + 1) || notes[next].s + LINGER < s)) next++;
+    const near = i => i < notes.length && notes[i].s <= sight;
+    while (next < notes.length && notes[next].s <= s && (near(next + 1) || notes[next].s + LINGER < s)) next++;
 
+    // The last note that is due. Any before it are too, so that none is passed over.
+    let due = shown;
+    for (let i = next; i < notes.length; i++) if (near(i) || needed(i, s, speed)) due = Math.max(due, i);
     const now = [];
-    if (due(next)) {
+    if (due >= next) {
       now.push(notes[next]);
       const after = notes[next + 1];
-      if (after && (due(next + 1) || after.s - notes[next].s <= CLOSE)) now.push(after);
+      if (after && (due > next || after.s - notes[next].s <= CLOSE)) now.push(after);
       shown = Math.max(shown, next + now.length - 1);
     }
     if (now.length !== list.length || now.some((note, i) => note !== list[i])) list = now;

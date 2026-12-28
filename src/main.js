@@ -259,6 +259,7 @@ async function startScene(renderer, textures) {
     stage, terrain, car: car.state, race,
     get rival() { return rival; },
     get result() { return result; },
+    get driven() { return driven; },
   };
   window.__rally.sky = sky;
   window.__rally.softShadow = options => applySoftShadow(sun, options);

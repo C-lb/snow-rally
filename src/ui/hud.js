@@ -104,7 +104,7 @@ export function createHud(game) {
   let reader;
   let penalty, gained, flash; // the penalties announced, the last of them, and for how much longer
   function reset() {
-    reader = createPaceReader(stage.notes);
+    reader = createPaceReader(stage.notes, stage.features.lake);
     penalty = gained = flash = 0;
     setSplit(null); // the rival may have changed, so write the next one whatever it is
   }

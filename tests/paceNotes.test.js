@@ -52,6 +52,60 @@ describe('createPaceReader', () => {
   });
 });
 
+describe('warning for bends that take longer to slow for', () => {
+  const at = (s, grade, dir = 'L') => ({ s, dir, grade });
+  // How many metres before the last bend its note first shows, driving up to it at one speed.
+  const warning = (notes, speed, ice) => {
+    const reader = createPaceReader(notes, ice), target = notes.at(-1);
+    for (let s = 0; s < target.s; s++) if (reader.read(s, speed).includes(target)) return target.s - s;
+    return 0;
+  };
+
+  test('gentle bends, and any bend at low speed, keep the three seconds', () => {
+    expect(warning([at(1000, 6)], 35)).toBeCloseTo(105, -1);
+    expect(warning([at(1000, 5)], 30)).toBeCloseTo(90, -1);
+    expect(warning([at(1000, 1)], 15)).toBeCloseTo(45, -1);
+  });
+
+  test('a tight bend at speed gets the distance it takes to slow down', () => {
+    expect(warning([at(1000, 1)], 32)).toBeGreaterThan(110);
+    expect(warning([at(1000, 1)], 32)).toBeLessThan(135);
+    expect(warning([at(1000, 2)], 32)).toBeLessThanOrEqual(warning([at(1000, 1)], 32));
+  });
+
+  test('ice on the way makes it longer, by as much of it as there is', () => {
+    const none = warning([at(1000, 2)], 32), some = warning([at(1000, 2)], 32, [900, 974]), all = warning([at(1000, 2)], 32, [0, 974]);
+    expect(some).toBeGreaterThan(none + 20);
+    expect(all).toBeGreaterThan(some);
+    expect(all).toBeGreaterThan(170);
+    expect(all).toBeLessThan(230);
+    expect(warning([at(1000, 2)], 32, [1010, 1400])).toBe(none); // beyond the bend
+  });
+
+  test('a nearer bend always comes first, and the far one is never shown without it', () => {
+    const notes = [at(900, 6, 'R'), at(1000, 1)];
+    const reader = createPaceReader(notes, [0, 990]);
+    for (let s = 0; s < 900; s++) {
+      const list = reader.read(s, 34);
+      if (list.length) expect(list[0]).toBe(notes[0]);
+    }
+    expect(warning(notes, 34, [0, 990])).toBeGreaterThan(150);
+  });
+
+  test('a far bend waits while a nearer tight one slows the car enough for both', () => {
+    const notes = [at(900, 1, 'R'), at(1000, 1)];
+    expect(warning(notes, 32)).toBeLessThanOrEqual(100);
+  });
+
+  test('a note shown early does not cut short the note of the bend the car is entering', () => {
+    const notes = [at(900, 6, 'R'), at(1040, 1)];
+    const reader = createPaceReader(notes, [0, 1030]);
+    expect(reader.read(899, 34)).toEqual(notes);
+    expect(reader.read(904, 34)).toEqual(notes);
+    expect(reader.read(911, 34)).toEqual([notes[1]]);
+  });
+});
+
 describe('arrowPoints', () => {
   test('turns further for tighter bends', () => {
     const turns = [1, 2, 3, 4, 5, 6].map(grade => arrowPoints(grade).turn);

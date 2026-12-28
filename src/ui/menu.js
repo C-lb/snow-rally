@@ -83,8 +83,7 @@ export function createMenu(game, { go }) {
     other.radio.disabled = !imported;
     none.label.textContent = 'None';
     exportBest.disabled = !best;
-    // An imported rival has a ghost on some stages only. Elsewhere it is your best again.
-    const wanted = settings.rival === 'import' && !imported ? 'best' : settings.rival;
+    const wanted = storage.rivalKind(stageCode);
     for (const { value, radio } of rivals) radio.checked = value === wanted;
   }
 

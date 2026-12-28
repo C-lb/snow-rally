@@ -142,3 +142,83 @@ describe('in menus', () => {
     expect(confirmed).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('keys held as screens come and go', () => {
+  const button = { closest: list => (list.split(', ').includes('button') ? {} : null) };
+  const pressOn = (code, target, extra = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { code, key: code, ...extra });
+    Object.defineProperty(event, 'target', { value: target });
+    window.dispatchEvent(event);
+  };
+  const still = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+
+  test('a restart keeps what is held and only straightens the wheel', () => {
+    for (const code of ['KeyW', 'KeyD', 'Space']) press('keydown', code);
+    settle();
+    input.setDriving(true);
+    const now = input.read();
+    expect(now).toMatchObject({ throttle: 1, handbrake: 1 });
+    expect(now.steer).toBeLessThan(0.1);
+    expect(settle().steer).toBe(1);
+  });
+
+  test('nothing drives while a screen is open, and what is still held drives again after', () => {
+    for (const code of ['KeyW', 'KeyA', 'Space']) press('keydown', code);
+    settle();
+    input.setDriving(false);
+    expect(input.read()).toEqual(still);
+    input.setDriving(true);
+    expect(settle()).toEqual({ throttle: 1, brake: 0, steer: -1, handbrake: 1 });
+  });
+
+  test('a key let go while a screen is open is not stuck, and one pressed there counts', () => {
+    for (const code of ['KeyW', 'KeyA', 'Space']) press('keydown', code);
+    input.setDriving(false);
+    for (const code of ['KeyW', 'KeyA', 'Space']) press('keyup', code);
+    pressOn('KeyS', button);
+    input.setDriving(true);
+    expect(settle()).toEqual({ ...still, brake: 1 });
+  });
+
+  test('losing focus lets go of everything, and a key still held is known again when it repeats', () => {
+    press('keydown', 'KeyW');
+    input.setDriving(false);
+    window.dispatchEvent(new Event('blur'));
+    input.setDriving(true);
+    expect(settle()).toEqual(still);
+    press('keydown', 'KeyW', { repeat: true });
+    expect(input.read().throttle).toBe(1);
+  });
+
+  test('space held on a button is never the handbrake until pressed anew', () => {
+    input.setDriving(false);
+    pressOn('Space', button);
+    input.setDriving(true);
+    press('keydown', 'Space', { repeat: true }); // the button has gone, the key has not
+    expect(input.read().handbrake).toBe(0);
+    press('keyup', 'Space');
+    press('keydown', 'Space');
+    expect(input.read().handbrake).toBe(1);
+  });
+
+  test('nor is the A button that pressed one', () => {
+    input.setDriving(false);
+    input.onAction('confirm', () => input.setDriving(true));
+    pads = [pad({ on: { 0: 1 } })];
+    settle(5);
+    expect(input.read().handbrake).toBe(0);
+    pads = [pad()];
+    input.read();
+    pads = [pad({ on: { 0: 1 } })];
+    expect(input.read().handbrake).toBe(1);
+  });
+
+  test('a gamepad does not steer behind a screen either, but its buttons are noticed', () => {
+    const pause = vi.fn();
+    input.onAction('pause', pause);
+    input.setDriving(false);
+    pads = [pad({ axes: [1, 0], on: { 7: 1, 9: 1 } })];
+    expect(input.read()).toEqual(still);
+    expect(pause).toHaveBeenCalledOnce();
+  });
+});
