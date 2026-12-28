@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Snow Rally</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2430; color: #eef3f8;
+      font-family: system-ui, sans-serif; }
+    #view { display: block; width: 100%; height: 100%; }
+    #panel { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 16px; padding: 24px; text-align: center; background: #1b2430; }
+    #panel[hidden] { display: none; }
+    #panel h1 { margin: 0; font-size: 24px; }
+    #panel p { margin: 0; max-width: 46ch; line-height: 1.5; }
+    #panel button { font: inherit; padding: 10px 24px; border: 1px solid #6b7a8d; border-radius: 6px;
+      background: #2c3a4c; color: inherit; cursor: pointer; }
+    #panel button:hover { background: #35465c; }
+  </style>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="panel" role="status"><p>Starting</p></div>
+  <noscript><p style="position: fixed; top: 0; left: 0; padding: 24px">This game needs JavaScript.</p></noscript>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
