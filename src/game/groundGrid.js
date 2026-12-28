@@ -55,12 +55,10 @@ function offsetLine(path, lat) {
 }
 
 // Row positions: every ROW metres of road, opening out beyond its ends.
-function planRows(path) {
+function planRows(terrain) {
+  const { path } = terrain;
   const rows = [];
-  for (let s = path[0].s, i = 0; s <= path.at(-1).s; s += ROW) {
-    while (i < path.length - 2 && path[i + 1].s <= s) i++;
-    rows.push(path[i].z + (path[i + 1].z - path[i].z) * (s - path[i].s) / (path[i + 1].s - path[i].s));
-  }
+  for (let s = path[0].s; s <= path.at(-1).s; s += ROW) rows.push(terrain.at(s).z);
   const beyond = sign => {
     const out = [];
     const end = sign < 0 ? rows[0] : rows.at(-1);
@@ -150,7 +148,7 @@ function addNormal(normals, positions, a, b, c) {
 // own so the lake can replace them. uvs are world (x, z) in metres, except on
 // the road, where they are (lateral, s).
 export function buildGroundGrid(stage, terrain) {
-  const rows = planRows(terrain.path);
+  const rows = planRows(terrain);
   const xs = placeColumns(terrain.path, rows);
   const rowCount = rows.length;
   const count = COLUMNS.length * rowCount;

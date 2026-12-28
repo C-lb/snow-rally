@@ -142,6 +142,40 @@ describe.each(stages)('$code', ({ stage, terrain }) => {
     expect(Number.isFinite(terrain.height(5e4, -5e4))).toBe(true);
   });
 
+  test('normal on the bridge deck ignores the gully beside it', () => {
+    for (const s of [bridge0, bridge0 + 0.1, midBridge - 6, midBridge, midBridge + 6, bridge1 - 0.1, bridge1]) {
+      for (const lat of [-3.49, -3.4, 3.4, 3.49]) {
+        const n = terrain.normal(...beside(stage, s, lat));
+        expect(Math.hypot(...n)).toBeCloseTo(1, 6);
+        expect(n[1]).toBeGreaterThan(0.9999); // the deck is level
+      }
+    }
+  });
+
+  test('at() gives the road point back for a point on the centre line', () => {
+    for (let s = -59; s < stage.length + 149; s += 13.7) {
+      const p = terrain.at(s);
+      const q = terrain.at(terrain.nearest(p.x, p.z).s);
+      expect(Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z)).toBeLessThan(0.02);
+    }
+    for (const point of [stage.points[0], stage.points[777], stage.points.at(-1)]) {
+      const { x, y, z, heading } = point;
+      expect(terrain.at(point.s)).toEqual({ x, y, z, heading });
+    }
+  });
+
+  test('at() is continuous and clamps to the run-off', () => {
+    let last = terrain.at(-60);
+    for (let s = -59.75; s <= stage.length + 150; s += 0.25) {
+      const p = terrain.at(s);
+      expect(Math.abs(p.heading - last.heading)).toBeLessThan(0.02);
+      expect(Math.hypot(p.x - last.x, p.z - last.z)).toBeLessThan(0.26);
+      last = p;
+    }
+    expect(terrain.at(-1000)).toEqual(terrain.at(-60));
+    expect(terrain.at(1e6)).toEqual(terrain.at(stage.length + 150));
+  });
+
   test('normal is unit length and up on the road', () => {
     const n = terrain.normal(...beside(stage, 300, 0));
     expect(Math.hypot(...n)).toBeCloseTo(1, 6);

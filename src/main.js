@@ -44,16 +44,9 @@ function startScene(renderer) {
   sun.position.set(-0.8, 0.35, 0.5); // low and golden
   scene.add(buildGround(stage, terrain), sun, new HemisphereLight(0xbcd4ff, 0x4a5568, 1.1));
 
-  // The point on the centre line at distance s, run-off included.
-  const along = s => {
-    const { path } = terrain;
-    const f = Math.max(0, Math.min(path.length - 1.001, (s - path[0].s) / 2));
-    const a = path[Math.floor(f)], b = path[Math.floor(f) + 1], t = f % 1;
-    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
-  };
   // Behind and above the road at s, looking forward.
   const place = s => {
-    const from = along(s - 9), to = along(s + 20);
+    const from = terrain.at(s - 9), to = terrain.at(s + 20);
     camera.position.set(from.x, Math.max(from.y + 3.5, terrain.height(from.x, from.z) + 1.5), from.z);
     camera.lookAt(to.x, to.y + 0.8, to.z);
   };

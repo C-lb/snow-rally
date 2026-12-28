@@ -228,12 +228,30 @@ export function createTerrain(stage) {
     return BANK_HEIGHT * shape * bankScale(s);
   }
 
+  // The road's own height at a located point, without banks or gully.
+  function levelAt(road) {
+    const a = path[road.i], b = path[road.i + 1];
+    return lerp(a.y, b.y, (road.s - a.s) / (b.s - a.s));
+  }
+
+  const onDeck = road => road.s >= bridge0 && road.s <= bridge1 && Math.abs(road.lateral) <= ROAD_HALF;
+
+  // The centre line at distance s, run-off included; s is clamped to that range.
+  function at(s) {
+    const f = Math.max(0, Math.min(path.length - 1, (s - path[0].s) / POINT_STEP));
+    const i = Math.min(path.length - 2, Math.floor(f)), t = f - i;
+    const a = path[i], b = path[i + 1];
+    return {
+      x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t),
+      heading: lerp(a.heading, b.heading, t),
+    };
+  }
+
   function height(x, z) {
     const road = locate(x, z);
     if (onIce(road)) return 0;
     const d = Math.abs(road.lateral);
-    const a = path[road.i], b = path[road.i + 1];
-    const roadY = lerp(a.y, b.y, (road.s - a.s) / (b.s - a.s));
+    const roadY = levelAt(road);
     let y = roadY;
     if (d > ROAD_HALF) {
       let ground = wild(x, z, d);
@@ -250,8 +268,10 @@ export function createTerrain(stage) {
 
   function normal(x, z) {
     const e = 0.25;
-    const nx = height(x - e, z) - height(x + e, z);
-    const nz = height(x, z - e) - height(x, z + e);
+    // On the bridge deck the samples must not reach over its edge into the gully.
+    const sample = onDeck(locate(x, z)) ? (sx, sz) => levelAt(locate(sx, sz)) : height;
+    const nx = sample(x - e, z) - sample(x + e, z);
+    const nz = sample(x, z - e) - sample(x, z + e);
     const length = Math.hypot(nx, 2 * e, nz);
     return [nx / length, 2 * e / length, nz / length];
   }
@@ -260,7 +280,7 @@ export function createTerrain(stage) {
     const road = locate(x, z);
     if (onIce(road)) return 'ice';
     if (Math.abs(road.lateral) > ROAD_HALF) return 'powder';
-    return road.s >= bridge0 && road.s <= bridge1 ? 'timber' : 'snow';
+    return onDeck(road) ? 'timber' : 'snow';
   }
 
   function nearest(x, z) {
@@ -269,5 +289,5 @@ export function createTerrain(stage) {
   }
 
   // path is the stage points plus run-off, for building meshes along the road.
-  return { height, normal, surface, nearest, iceEdge, path };
+  return { height, normal, surface, nearest, iceEdge, at, path };
 }
