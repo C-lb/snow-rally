@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { arrowPoints, createPaceReader } from '../src/game/paceNotes.js';
+import { createStage } from '../src/game/stage.js';
 
 const NOTES = [
   { s: 200, dir: 'L', grade: 4 }, { s: 260, dir: 'R', grade: 1 }, { s: 600, dir: 'R', grade: 6 },
@@ -103,6 +104,62 @@ describe('warning for bends that take longer to slow for', () => {
     expect(reader.read(899, 34)).toEqual(notes);
     expect(reader.read(904, 34)).toEqual(notes);
     expect(reader.read(911, 34)).toEqual([notes[1]]);
+  });
+});
+
+describe('how early a note may show', () => {
+  const CORNERS = [10, 11.5, 13.5, 16.5, 20, Infinity]; // m/s, by grade
+  // Whether a car at s can't be down to a bend's speed by the time it gets there, a second
+  // from now being when it starts to brake. Worked out metre by metre.
+  const tooFast = (note, s, speed, [iceFrom, iceTo]) => {
+    let square = speed ** 2;
+    for (let at = s + speed; at < note.s; at += 1) {
+      const step = Math.min(1, note.s - at), middle = at + step / 2;
+      square -= 2 * step * (middle > iceFrom && middle < iceTo ? 2.5 : 5.5);
+    }
+    return Math.sqrt(Math.max(0, square)) > CORNERS[note.grade - 1];
+  };
+  const soon = (note, s, speed) => note.s - s <= 3 * Math.max(speed, 12);
+  // Rounding apart, as the ice may begin or end inside a metre.
+  const due = (note, s, speed, ice) => soon(note, s - 0.5, speed) || soon(note, s + 0.5, speed) || tooFast(note, s + 2, speed + 0.2, ice);
+
+  test('a tight pair far down the road does not bring up the bends before it', () => {
+    const notes = [{ s: 2000, dir: 'L', grade: 6 }, { s: 2500, dir: 'R', grade: 5 }, { s: 2520, dir: 'L', grade: 1 }];
+    expect(createPaceReader(notes).read(0, 30)).toEqual([]);
+  });
+
+  test.each([0, 10, 20, 30, 34, 40, 45])('nor is the pair itself shown before it matters, at %s m/s', speed => {
+    const notes = [{ s: 2500, dir: 'R', grade: 5 }, { s: 2520, dir: 'L', grade: 1 }];
+    const reader = createPaceReader(notes);
+    const bound = Math.max(3 * Math.max(speed, 12), speed + speed ** 2 / 11);
+    for (let s = 0; s < 2500 - bound; s += 1) expect(reader.read(s, speed)).toEqual([]);
+    expect(reader.read(2500 - 30, speed)).toEqual(notes);
+  });
+
+  test.each(['pinewood', 'long lake', 'night crow'])('on %s, at any place and speed, none is early, missing or out of order', code => {
+    const { notes, features: { lake }, length } = createStage(code);
+    const wrong = [];
+    for (let speed = 0; speed <= 45; speed += 1.5) {
+      const sweep = createPaceReader(notes, lake); // up the road at one speed, as well as straight there
+      let was = []; // on the sweep, where a note that has been shown stays
+      for (let s = 0; s < length; s += 2) {
+        const ahead = notes.findIndex(note => note.s > s);
+        for (const [how, list] of [['fresh', createPaceReader(notes, lake).read(s, speed)], ['sweep', sweep.read(s, speed)]]) {
+          const say = what => wrong.push(`${what}: ${how} at ${s} m, ${speed} m/s, ${JSON.stringify(list)}`);
+          const [first, second] = list, at = notes.indexOf(first);
+          if (list.length > 2 || (second && notes.indexOf(second) !== at + 1)) say('order');
+          if (first?.s > s && at !== ahead) say('order');
+          // Shown for its own sake or, so that the order is clear, with the bend after it.
+          // A bend also comes with the one before if it is close behind.
+          const last = list.at(-1), close = second && second.s - first.s <= 80;
+          if (last?.s > s && !(how === 'sweep' && was.includes(last)) && !due(last, s, speed, lake) && !(close && (first.s <= s || due(first, s, speed, lake)))) say('early');
+          const next = notes[ahead];
+          if (next && (soon(next, s, speed) || tooFast(next, s - 2, speed - 0.2, lake)) && !list.includes(next)) say('missing');
+          if (how === 'sweep') was = list;
+        }
+      }
+    }
+    expect(wrong.slice(0, 5)).toEqual([]);
   });
 });
 

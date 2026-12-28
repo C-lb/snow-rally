@@ -25,15 +25,20 @@ export function createPaceReader(notes, [iceFrom, iceTo] = [0, 0]) {
   let last = -Infinity;
   let list = [];
 
-  // Whether a car at s must hear of a note by now to slow down in time. With another
-  // bend before it, that is only so if slowing for that one won't be enough.
-  function needed(i, s, speed) {
-    const before = notes[i - 1], waiting = before?.s > s;
-    const v = waiting ? Math.min(speed, CORNER_SPEEDS[before.grade - 1]) : speed;
-    const from = (waiting ? before.s : s) + v * REACTION, to = notes[i].s;
+  // Whether a car at s is too fast to be down to a bend's speed when it gets there.
+  function tooFast(note, s, speed) {
+    const from = s + speed * REACTION, to = note.s;
     const room = Math.max(0, to - from);
     const ice = Math.max(0, Math.min(to, iceTo) - Math.max(from, iceFrom));
-    return v ** 2 > CORNER_SPEEDS[notes[i].grade - 1] ** 2 + 2 * (BRAKING * (room - ice) + BRAKING_ON_ICE * ice);
+    return speed ** 2 > CORNER_SPEEDS[note.grade - 1] ** 2 + 2 * (BRAKING * (room - ice) + BRAKING_ON_ICE * ice);
+  }
+
+  // Whether the car must hear of a note by now to slow down in time. With another bend
+  // before it, that is only so if slowing for that one won't be enough either.
+  function needed(i, s, speed) {
+    if (!tooFast(notes[i], s, speed)) return false;
+    const before = notes[i - 1];
+    return !(before?.s > s) || tooFast(notes[i], before.s, Math.min(speed, CORNER_SPEEDS[before.grade - 1]));
   }
 
   function read(s, speed) {
@@ -46,9 +51,10 @@ export function createPaceReader(notes, [iceFrom, iceTo] = [0, 0]) {
     const near = i => i < notes.length && notes[i].s <= sight;
     while (next < notes.length && notes[next].s <= s && (near(next + 1) || notes[next].s + LINGER < s)) next++;
 
-    // The last note that is due. Any before it are too, so that none is passed over.
+    // The last note that is due, of the two there is room for. If that is the second, the
+    // first is due with it, so that a bend is never passed over.
     let due = shown;
-    for (let i = next; i < notes.length; i++) if (near(i) || needed(i, s, speed)) due = Math.max(due, i);
+    for (let i = next; i < Math.min(next + 2, notes.length); i++) if (near(i) || needed(i, s, speed)) due = Math.max(due, i);
     const now = [];
     if (due >= next) {
       now.push(notes[next]);
