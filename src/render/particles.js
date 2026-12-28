@@ -16,14 +16,14 @@ import {
 } from 'three/webgpu';
 import {
   Fn, If, Loop, cameraFar, cameraNear, cameraProjectionMatrix, cameraViewMatrix, cos, exp, float, floor, fract, instanceIndex,
-  instancedArray, int, ivec2, max, mix, perspectiveDepthToViewZ, positionGeometry, screenCoordinate, screenUV, sin, smoothstep, texture,
+  instancedArray, int, ivec2, max, mix, perspectiveDepthToViewZ, positionGeometry, screenCoordinate, screenSize, screenUV, sin, smoothstep, texture,
   textureLoad, uint, uniform, uniformArray, varying, vec2, vec3, vec4, viewportDepthTexture,
 } from 'three/tsl';
 import { curlNoise } from 'three/addons/tsl/math/curlNoise.js';
 import { BRIDGE } from '../game/scenery.js';
 import { createHeightWindow } from './heightWindow.js';
 import { BOX as SHADOW_BOX } from './shadowBox.js';
-import { createDealer, emission, exhaustRate, treadSlide } from './spray.js';
+import { GRIT_LIFE, PUFF_LIFE, createDealer, emission, exhaustRate, sprayRates, treadSlide } from './spray.js';
 import { fbm, hashCell, hashPair } from './tslNoise.js';
 
 export const PRESETS = {
@@ -38,12 +38,19 @@ const WIND = vec3(0.8, 0, 0.6); // the way the trees lean
 const EXPOSURE = 1 / 80; // seconds that a streak lasts
 const JUMP = 6; // metres in one frame: moved, not driven
 
-const PUFF_LIFE = 2.3, GRIT_LIFE = 1.3; // seconds, the longest of each
 const PUFF_SHARE = 4; // one place in so many
 const FLOOR = { size: 96, cell: 0.5 }; // the window of ground heights
 
 // Radiance of sunlit and shaded snow in the air, in the sun's units.
 const SKYLIGHT = vec3(0.29, 0.335, 0.5);
+// Puffs with the sun behind them are the brightest things in view after the sun. Past
+// KNEE they level off towards BRIGHTEST, so that what blooms is a glow and not a hole.
+const KNEE = 2.5, BRIGHTEST = 5;
+const level = colour => {
+  const c = colour.toVar(), peak = max(c.r, c.g, c.b).max(1e-4).toVar();
+  const over = peak.sub(KNEE).max(0).div(BRIGHTEST - KNEE);
+  return c.mul(exp(over.negate()).oneMinus().mul(BRIGHTEST - KNEE).add(peak.min(KNEE)).div(peak));
+};
 
 // How strongly ice in the air throws light on towards the viewer: `c` is the cosine
 // between the way one looks and the sun. Several times brighter looking into it.
@@ -95,7 +102,8 @@ function bakePuffs(renderer) {
 //                                  game is paused, and everything hangs still.
 //   setCounts(flakes, spray)       at any time, up to PRESETS.high
 //   clear()                        takes the spray away, after a restart
-//   setDepth(node)                 where puffs read the depth of the scene behind them
+//   setDepth(node)                 the texture that puffs read the depth of the scene behind
+//                                  them from, such as a pass's depth. It may be any size.
 //   dispose()
 export function createParticles(renderer, { flakes, spray, sky, heightAt, surfaceAt, bridge }) {
   const { sun } = sky;
@@ -103,7 +111,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
   const group = new Group();
   group.name = 'particles';
 
-  const eye = uniform(new Vector3()), screen = uniform(new Vector2(1, 1));
+  const eye = uniform(new Vector3()), body = uniform(new Vector3()); // the camera, and the middle of its windows
   const before = uniform(new Matrix4()), share = uniform(1); // the view a frame ago, and how much of that frame the exposure takes
   const time = uniform(0), step = uniform(0), lastStep = uniform(0), turn = uniform(0, 'uint');
   const shadowMatrix = uniform(sun.shadow.matrix), shadowBias = uniform(0);
@@ -220,14 +228,20 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
         looks.z.assign(0.3);
         v.assign(car.xyz.add(slide.xyz).add(round.mul(0.35)).add(vec3(0, c.y.mul(0.3), 0)));
       }).ElseIf(isPuff, () => {
-        // Powder rolls up off the tyre in a sheet, some of it higher.
+        // Powder rolls up off the tyre in a sheet, some of it higher. What the slide
+        // throws out to the side goes furthest and highest, and keeps up with the car for
+        // longest: it stands clear of the car as a plume.
         const high = b.y.mul(b.y).toVar();
+        const course = car.xyz.div(car.xyz.length().max(1)).toVar();
+        const onward = course.mul(slide.xyz.dot(course)).toVar(), aside = slide.xyz.sub(onward).toVar();
+        const wide = smoothstep(1.5, 6, aside.length()).toVar();
         life.assign(c.x.mul(0.55).add(0.45).mul(PUFF_LIFE));
-        looks.x.assign(c.y.mul(0.17).add(0.13).mul(car.w.mul(0.35).add(0.8)));
-        looks.z.assign(car.w.mul(d.x.mul(0.5).add(0.6)));
+        looks.x.assign(c.y.mul(0.3).add(0.24).mul(car.w.mul(0.35).add(0.8)));
+        looks.z.assign(car.w.mul(d.x.mul(0.6).add(0.9)));
         p.addAssign(round.mul(0.14).add(vec3(0, 0.08, 0)));
-        v.assign(slide.xyz.mul(d.y.mul(0.4).add(0.25)).add(car.xyz.mul(0.13)).add(round.mul(hard.mul(0.11).add(0.55))));
-        v.y.addAssign(high.mul(hard.mul(0.42).add(1.2)).add(0.3));
+        v.assign(onward.mul(d.y.mul(0.25).add(0.12)).add(aside.mul(d.y.mul(0.6).add(0.4)))
+          .add(car.xyz.mul(wide.mul(d.y).mul(0.55).add(0.06))).add(round.mul(hard.mul(0.11).add(0.55))));
+        v.y.addAssign(high.mul(hard.min(8).mul(0.28).add(wide.mul(4.5)).add(1)).add(0.2));
       }).Else(() => {
         const chip = c.x.lessThan(slide.w).toVar();
         looks.w.assign(chip.select(CHIP, CLUMP));
@@ -286,7 +300,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
       then.z.assign(then.z.min(-0.1));
       const out = HIDDEN.toVar();
       If(now.z.lessThan(-0.2).and(alpha.greaterThan(0.004)), () => {
-        const scale = vec2(cameraProjectionMatrix.element(0).x, cameraProjectionMatrix.element(1).y).mul(screen).mul(0.5).toVar();
+        const scale = vec2(cameraProjectionMatrix.element(0).x, cameraProjectionMatrix.element(1).y).mul(screenSize).mul(0.5).toVar();
         const a = now.xy.div(now.z.negate()).mul(scale).toVar(), b = then.xy.div(then.z.negate()).mul(scale);
         const run = b.sub(a).toVar(), length = run.length().toVar();
         const way = length.greaterThan(0.01).select(run.div(length.max(0.01)), vec2(1, 0)).toVar();
@@ -294,7 +308,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
         const q = vec2(positionGeometry.x.mul(length.mul(0.5).add(r)), positionGeometry.y.mul(r)).toVar();
         const shift = run.mul(0.5).add(way.mul(q.x)).add(vec2(way.y.negate(), way.x).mul(q.y));
         const clip = cameraProjectionMatrix.mul(vec4(now, 1)).toVar();
-        clip.xy.addAssign(shift.div(screen.mul(0.5)).mul(clip.w));
+        clip.xy.addAssign(shift.div(screenSize.mul(0.5)).mul(clip.w));
         out.assign(clip);
         spot.assign(vec3(q.div(r), length.mul(0.5).div(r)));
         // Smaller than a pixel, it is drawn as one that lets more through. A streak is
@@ -360,15 +374,21 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const p = here.xyz, chance = own(i, 6).toVar();
     const lived = here.w.div(going.w.max(0.01)).clamp().toVar();
     const vapour = looks.w.equal(VAPOUR).toVar();
+    // How far it is off the line from the camera to the car. Near that line it thins, so
+    // that the car can be seen through it, and well to the side it swells into a plume.
+    const line = body.sub(eye).toVar(), rel = p.sub(eye).toVar();
+    const off = rel.sub(line.mul(rel.dot(line).div(line.dot(line).max(0.01)).clamp())).toVar();
+    const clear = smoothstep(1.3, 3.3, off.xz.length()).mul(vapour.select(0, 1)).toVar();
     // It spreads fast and then slowly, thinning as it does.
-    const size = looks.x.mul(lived.sqrt().mul(vapour.select(4, 3.2)).add(1)).toVar();
+    const size = looks.x.mul(lived.sqrt().mul(vapour.select(4, 3.2)).add(1)).mul(clear.mul(1.2).add(1)).toVar();
+    const sight = mix(0.02, 1, smoothstep(1, 2.8, vec3(off.x, off.y.mul(off.y.lessThan(0).select(2.2, 1)), off.z).length().sub(size.mul(looks.z).mul(1.4)))).toVar();
     const view = varying(vec4(0)).toVarying('vPuff'), spot = varying(vec2(0)).toVarying('vPuffUv');
     const vertex = Fn(() => {
       const out = HIDDEN.toVar();
       const now = cameraViewMatrix.mul(vec4(p, 1)).xyz.toVar(), away = now.z.negate().toVar();
       // One that fills the view costs the most and shows the least.
       const near = smoothstep(size.mul(1.3).add(0.8), size.mul(2.6).add(2.6), away);
-      const solid = smoothstep(1, 0.35, lived).mul(smoothstep(0, 0.05, lived)).mul(looks.z).mul(near).toVar();
+      const solid = smoothstep(1, 0.35, lived).mul(smoothstep(0, 0.05, lived)).mul(looks.z).mul(clear.mul(2.5).add(1)).mul(sight).mul(near).toVar();
       If(here.w.lessThan(going.w).and(solid.greaterThan(0.004)), () => {
         const angle = chance.x.mul(Math.PI * 2).add(lived.mul(chance.y.sub(0.5)).mul(1.6)).toVar();
         const c = cos(angle), s = sin(angle), q = positionGeometry.xy;
@@ -388,7 +408,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const solid = thick.mul(view.z).min(0.9).toVar();
     const gap = view.x.sub(perspectiveDepthToViewZ(behind.r, cameraNear, cameraFar));
     // Light from behind comes through the thin edges, and less through the middle.
-    const colour = bright.mul(mix(1.5, 0.6, thick)).add(dim).mul(picture.g.mul(0.7).add(0.65));
+    const colour = level(bright.mul(mix(1.5, 0.6, thick)).add(dim).mul(picture.g.mul(0.7).add(0.65)));
     return sprite('puffs', { vertex, colour, opacity: solid.mul(gap.div(view.y.mul(0.8).add(0.05)).clamp()) });
   };
 
@@ -442,27 +462,19 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
       to.array[i].set(at.x, at.y, at.z, 0);
     });
 
-    // At most this many a second, or the ring would catch up with particles still in the air.
-    const mostPuffs = slots.value.x / PUFF_LIFE, mostGrit = slots.value.y / GRIT_LIFE;
-    const puffRates = [], gritRates = [];
+    const given = wheels.map(({ x, z, slip, contact }) => emission({ slip, contact, speed: state.speed, surface: surfaceAt(x, z) }));
+    const vapour = exhaustRate({ rpm: state.rpm, speed: state.speed, running });
+    const rates = sprayRates(given, vapour, { puffs: slots.value.x, grit: slots.value.y });
     wheels.forEach((wheel, i) => {
-      const surface = surfaceAt(wheel.x, wheel.z);
-      const { powder, grit, icy } = emission({ slip: wheel.slip, speed: state.speed, surface, contact: wheel.contact });
       const slide = treadSlide(state, i, jumped ? 0 : wheel.spin - spins[i], dt);
       spins[i] = wheel.spin;
-      thrown.array[i].set(slide.x, 0, slide.z, icy);
-      carried.array[i].set(state.vx, 0, state.vz, Math.min(0.8, 0.05 + powder * 0.65));
-      // Thin trails are drawn with fewer puffs as well as fainter ones.
-      puffRates.push(mostPuffs * Math.min(1, powder * 0.8 + Math.min(powder, 0.12) * 1.5) * 0.42);
-      gritRates.push(mostGrit * Math.min(1, grit / 1.6) * 0.42);
+      thrown.array[i].set(slide.x, 0, slide.z, given[i].icy);
+      carried.array[i].set(state.vx, 0, state.vz, rates.density[i]);
     });
-    const vapour = exhaustRate({ rpm: state.rpm, speed: state.speed, running });
     thrown.array[4].set(-sin * 1.5, 0, -cos * 1.5, 0);
     carried.array[4].set(state.vx * 0.55, 0, state.vz * 0.55, 0);
-    puffRates.push(Math.min(mostPuffs * 0.1, 34) * vapour);
-    gritRates.push(0);
 
-    const puffsNow = puffDealer.deal(puffRates, dt, slots.value.x), gritNow = gritDealer.deal(gritRates, dt, slots.value.y);
+    const puffsNow = puffDealer.deal(rates.puffs, dt, slots.value.x), gritNow = gritDealer.deal(rates.grit, dt, slots.value.y);
     let p = 0, g = 0;
     for (let i = 0; i < SOURCES; i++) {
       from.array[i].w = p;
@@ -483,7 +495,6 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const still = dt === 0 && !cut && !stale && eyeNow.equals(eye.value) && alive.value > 0;
     if (still) return;
 
-    renderer.getDrawingBufferSize(screen.value);
     if (cut) before.value.copy(camera.matrixWorldInverse);
     else if (dt > 0) before.value.copy(last);
     else before.value.multiply(last.invert()).multiply(camera.matrixWorldInverse); // streaks stay as they are
@@ -494,6 +505,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     last ??= new Matrix4();
     last.copy(camera.matrixWorldInverse);
     eye.value.copy(eyeNow);
+    body.value.set(state.x, state.y + 1, state.z);
     camera.getWorldDirection(ahead).setY(0).normalize().multiplyScalar(AHEAD).add(eyeNow);
     corner.value.set(ahead.x - BOX / 2, ahead.y + RAISED - BOX / 2, ahead.z - BOX / 2);
 
@@ -520,7 +532,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
       fresh = true;
     },
     setDepth(node) {
-      behind = node;
+      behind = node.sample(screenUV); // left alone, a texture is read at the sprite's own uv
       if (!meshes) return;
       meshes.puffs.material.dispose();
       meshes.puffs.material = puffMaterial();

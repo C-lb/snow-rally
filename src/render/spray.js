@@ -10,7 +10,7 @@ import { smooth } from '../game/terrain.js';
 const LOOSE = {
   snow: { powder: 1, grit: 1, trail: 0.2, icy: 0 },
   powder: { powder: 2, grit: 1.6, trail: 0.9, icy: 0 },
-  ice: { powder: 0.07, grit: 1.1, trail: 0.012, icy: 1 },
+  ice: { powder: 0, grit: 1.8, trail: 0, icy: 1 }, // powder over dark ice is only a smudge
   timber: { powder: 0.01, grit: 0.03, trail: 0, icy: 0 },
 };
 const FULL_SLIP = 9; // m/s
@@ -46,6 +46,31 @@ export function treadSlide(state, i, rolled, dt) {
   return { x: fx * along + fz * side, z: fz * along - fx * side };
 }
 
+export const PUFF_LIFE = 1.8, GRIT_LIFE = 1.1; // seconds, the longest of each
+
+// The most of the ring that each wheel and the tailpipe may fill. All together they
+// come to less than one, or the ring would come round to particles still in the air.
+const WHEEL_PUFFS = 0.22, PIPE_PUFFS = 0.1, WHEEL_GRIT = 0.245;
+const DENSEST = 0.95;
+
+// What to give off, from the emission() of the four wheels, the exhaustRate() and the
+// places in each ring. `puffs` and `grit` are particles a second from each wheel and
+// then the tailpipe, and `density` how solid each wheel's puffs are. A hard slide on
+// packed snow comes to about half of what one in deep powder does.
+export function sprayRates(wheels, vapour, slots) {
+  const mostPuffs = slots.puffs / PUFF_LIFE, mostGrit = slots.grit / GRIT_LIFE;
+  return {
+    // Thin trails are drawn with fewer puffs as well as fainter ones, but not so few or
+    // so faint that the one behind a car at speed is lost.
+    puffs: [
+      ...wheels.map(({ powder }) => mostPuffs * WHEEL_PUFFS * Math.min(1, powder * 0.26 + Math.min(powder, 0.12) * 2)),
+      Math.min(mostPuffs * PIPE_PUFFS, 34 * vapour),
+    ],
+    grit: [...wheels.map(({ grit }) => mostGrit * WHEEL_GRIT * Math.min(1, grit / 2.4)), 0],
+    density: wheels.map(({ powder }) => Math.min(DENSEST, 0.05 + powder * 0.3 + Math.min(powder, 0.12) * 0.6)),
+  };
+}
+
 // Vapour from the tailpipe, 0 to about 1. `running` is the seconds since the car was put
 // down, when the pipe is cold.
 export function exhaustRate({ rpm, speed, running }) {
@@ -71,10 +96,3 @@ export function createDealer() {
     },
   };
 }
-
-// Where x lies in a repeating box of `size` that starts at `corner`. The shader has the
-// same sum.
-export const wrapInto = (x, corner, size) => {
-  const off = x - corner;
-  return corner + off - Math.floor(off / size) * size;
-};

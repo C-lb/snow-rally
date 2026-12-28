@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDealer, emission, exhaustRate, treadSlide, wrapInto } from '../src/render/spray.js';
+import { GRIT_LIFE, PUFF_LIFE, createDealer, emission, exhaustRate, sprayRates, treadSlide } from '../src/render/spray.js';
 import { WHEEL_RADIUS } from '../src/game/car.js';
 
 const wheelOn = (surface, slip = 8, speed = 20, contact = true) => emission({ slip, speed, surface, contact });
@@ -21,14 +21,60 @@ describe('emission', () => {
   it('gives most in powder, chips on ice and next to nothing on timber', () => {
     expect(wheelOn('powder').powder).toBeGreaterThan(wheelOn('snow').powder * 1.5);
     const ice = wheelOn('ice');
-    expect(ice.powder).toBeLessThan(wheelOn('snow').powder / 4);
-    expect(ice.grit).toBeGreaterThan(ice.powder * 4);
+    expect(ice.powder).toBe(0);
+    expect(wheelOn('ice', 0, 30).powder).toBe(0);
+    expect(ice.grit).toBeGreaterThan(wheelOn('snow').grit);
     expect(ice.icy).toBe(1);
     expect(wheelOn('timber').powder).toBeLessThan(wheelOn('snow').powder / 20);
   });
   it('has a limit', () => {
     expect(wheelOn('snow', 500, 50).powder).toBeLessThan(2);
     expect(wheelOn('powder', 500, 50).powder).toBeLessThan(4);
+  });
+});
+
+describe('sprayRates', () => {
+  const SLOTS = { puffs: 2000, grit: 6000 };
+  const ratesOn = (surface, slip = 11, speed = 20) => sprayRates(Array(4).fill(wheelOn(surface, slip, speed)), 0, SLOTS);
+  const sum = list => list.reduce((a, b) => a + b, 0);
+  const most = ratesOn('powder', 1000, 100);
+
+  it('never laps the ring while particles are still in the air', () => {
+    const starting = exhaustRate({ rpm: 9000, speed: 0, running: 0 });
+    for (const surface of ['snow', 'powder', 'ice', 'timber']) for (const slip of [0, 5, 12, 1000]) {
+      for (const slots of [{ puffs: 750, grit: 2250 }, SLOTS, { puffs: 3000, grit: 9000 }]) {
+        const { puffs, grit } = sprayRates(Array(4).fill(wheelOn(surface, slip, 100)), starting, slots);
+        expect(sum(puffs) * PUFF_LIFE).toBeLessThanOrEqual(slots.puffs);
+        expect(sum(grit) * GRIT_LIFE).toBeLessThanOrEqual(slots.grit);
+      }
+    }
+  });
+  it('comes to about half the most in the hardest slide on packed snow', () => {
+    const snow = ratesOn('snow', 1000, 30);
+    for (const [got, limit] of [
+      [snow.puffs[0], most.puffs[0]], [snow.density[0], most.density[0]], [snow.grit[0], most.grit[0]],
+    ]) {
+      expect(got / limit).toBeGreaterThan(0.4);
+      expect(got / limit).toBeLessThan(0.65);
+    }
+  });
+  it('gives far more in deep powder than on packed snow in the same slide', () => {
+    for (const slip of [4, 8, 12]) {
+      const snow = ratesOn('snow', slip), powder = ratesOn('powder', slip);
+      expect(powder.puffs[0]).toBeGreaterThan(snow.puffs[0] * 1.5);
+      expect(powder.density[0]).toBeGreaterThan(snow.density[0] * 1.5);
+      expect(powder.grit[0]).toBeGreaterThan(snow.grit[0] * 1.4);
+    }
+  });
+  it('still tells a hard slide from a mild one', () => {
+    for (const surface of ['snow', 'powder']) {
+      const mild = ratesOn(surface, 4), hard = ratesOn(surface, 9);
+      expect(hard.puffs[0]).toBeGreaterThan(mild.puffs[0] * 1.3);
+      expect(hard.density[0]).toBeGreaterThan(mild.density[0] * 1.3);
+    }
+  });
+  it('lifts no powder off ice', () => {
+    expect(ratesOn('ice').puffs[0]).toBe(0);
   });
 });
 
@@ -93,19 +139,5 @@ describe('createDealer', () => {
     const dealer = createDealer();
     dealer.deal([90], 1, 100);
     expect(dealer.deal([1], 1, 20).start).toBeLessThan(20);
-  });
-});
-
-describe('wrapInto', () => {
-  it('lands inside the box, a whole number of boxes away', () => {
-    for (const corner of [-1234.5, 0, 88.1]) for (const x of [-500, -0.01, 0, 59.99, 60, 7777]) {
-      const at = wrapInto(x, corner, 60);
-      expect(at).toBeGreaterThanOrEqual(corner);
-      expect(at).toBeLessThan(corner + 60);
-      expect(Math.abs((at - x) / 60 - Math.round((at - x) / 60))).toBeLessThan(1e-9);
-    }
-  });
-  it('leaves alone what is already inside', () => {
-    expect(wrapInto(12, 10, 60)).toBe(12);
   });
 });

@@ -196,6 +196,7 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     this.scatterReachNode = null;
     this.distantShadeNode = null; // how lit it is where the shadow map ends, 0 to 1
     this.mirrorNode = null; // what is mirrored here, and in alpha how far it replaces the sky's light
+    this.quickShade = false; // a cheaper soft shadow, for things drawn over what already has one
     this.matte = false; // leaves out all shine, for things drawn over and over
   }
 
@@ -501,7 +502,7 @@ function createTrack(textures) {
   material.opacityNode = mix(max(bed.mul(0.8), lip.mul(mix(0.55, 0.85, slide))), scratches, ice)
     .mul(mark.y).mul(kept).clamp(0, 0.92);
   return Object.assign(material, {
-    newest, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -300,
+    newest, quickShade: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -300,
   });
 }
 

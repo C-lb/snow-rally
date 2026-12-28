@@ -18,7 +18,7 @@ const WIDEST = 1.3; // blur radius in metres
 const NARROWEST = vec2(0.05, 0.012); // the same across and up the light, about a texel
 const TEXEL = 0.08; // metres, a little over the wide side of one
 const BIAS = 0.05; // metres along the light; nothing closer than this casts a shadow
-const LEAF_TAPS = 4, LEAF_BLUR = vec2(0.12, 0.06); // for leaves, in metres across and up the light
+const QUICK_TAPS = 4, QUICK_BLUR = vec2(0.12, 0.06); // for leaves and tracks, in metres across and up the light
 const BESIDE = [0.35, 1]; // metres to either side to look for a wall
 const SEARCH_TAPS = { 8: 8, 16: 8, 32: 16 };
 
@@ -47,17 +47,18 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
   // up from in front of its own surface, which can be out in the light. Leaves are
   // thin enough for light to come through, so they go by the map alone.
   const leaves = material.side === DoubleSide;
+  const quick = leaves || material.quickShade === true;
   const facing = leaves ? float(1) : normalWorldGeometry.dot(towards).toVar();
-  const leafLight = () => {
+  const quickLight = () => {
     const angle = interleavedGradientNoise(screenCoordinate.xy).add(turn).mul(Math.PI * 2);
     const spoke = vec2(cos(angle), sin(angle)).toVar();
     let sum = float(0);
-    for (let k = 0; k < LEAF_TAPS; k++) {
+    for (let k = 0; k < QUICK_TAPS; k++) {
       const off = vec2(...[[1, 0], [0, 1], [-1, 0], [0, -1]][k]);
       const out = vec2(spoke.x.mul(off.x).sub(spoke.y.mul(off.y)), spoke.y.mul(off.x).add(spoke.x.mul(off.y)));
-      sum = sum.add(texture(depthTexture, at.add(out.mul(LEAF_BLUR).mul(Math.sqrt((k + 0.5) / LEAF_TAPS)).mul(PER_METRE))).compare(depth));
+      sum = sum.add(texture(depthTexture, at.add(out.mul(QUICK_BLUR).mul(Math.sqrt((k + 0.5) / QUICK_TAPS)).mul(PER_METRE))).compare(depth));
     }
-    return sum.div(LEAF_TAPS);
+    return sum.div(QUICK_TAPS);
   };
 
   If(edge.greaterThanEqual(1), () => {
@@ -66,11 +67,12 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
     lit.assign(0);
   }).ElseIf(soft.equal(0), () => {
     lit.assign(texture(depthTexture, at).compare(depth));
-  }).ElseIf(bool(leaves), () => {
+  }).ElseIf(bool(quick), () => {
     // Boughs are too busy to show how soft a shadow is, and there are a lot of them.
-    lit.assign(leafLight());
+    // Tyre tracks lie on ground that has already paid for the full one.
+    lit.assign(quickLight());
   }).Else(() => {
-    if (leaves) return;
+    if (quick) return;
     const angle = interleavedGradientNoise(screenCoordinate.xy).add(turn).mul(Math.PI * 2).toVar();
     const spoke = vec2(cos(angle), sin(angle)).toVar();
     const found = float(0).toVar(), nearness = float(0).toVar();
