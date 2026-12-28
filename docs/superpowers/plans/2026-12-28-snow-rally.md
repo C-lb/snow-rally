@@ -90,7 +90,7 @@ Low golden sun at 9 degrees elevation, cold blue shadows, warm light on snow. Li
 | 5 | HDRI sky | Lighting and reflections everywhere | Sky and clouds baked to a half-float equirectangular map, then PMREM (pre-blurred copies used for rough reflections) |
 | 6 | Soft shadows | Tree shadows sharpening towards the trunk | Custom PCSS filter: the blur widens with distance from the caster |
 | 7 | Planar reflection | Frozen lake | `reflector()` at half resolution, blurred and distorted by ice normals |
-| 8 | Subsurface scattering | Backlit snowbanks and snow caps glow | `MeshSSSNodeMaterial` on banks and caps, sampling shadow from a point 1.2m towards the sun so a bank's own shadow doesn't cancel its glow; cheap wrap term on open ground |
+| 8 | Subsurface scattering | Backlit snowbanks and snow caps glow | `MeshSSSNodeMaterial` on banks and caps, with the scattering alone sampling shadow from a point 1.2m towards the sun, so a bank's own shadow doesn't cancel its glow while its direct light stays properly shadowed; cheap wrap term on open ground |
 | 9 | Particles | Falling snow, wheel spray, exhaust | Compute shaders: 60,000 flakes and 12,000 spray on High |
 | 0 | Volumetric lighting | Shafts between the pines | `godrays()` at half resolution |
 | - | Motion blur | Road edges at speed, not the car | Velocity buffer, `motionBlur()`, 8 to 16 samples |
@@ -297,7 +297,7 @@ Model: a bicycle model with slip angles. Lateral force per axle is `-mu * load *
 - Produces: `await generateTextures(renderer): {snow, packedSnow, ice, timber, bark, stone, roofing, paintedMetal}`, each `{color, normal, orm}` (`orm`: occlusion, roughness, metalness in r, g, b) at 1024px, tiling, with mipmaps; `createMaterials(textures, sun): {ground, road, bank, snowCap, ice, timber, bark, foliage, stone, roofing, paintedMetal, carPaint, glass, ghost}`; `materialFlags: {noise, normal, roughness, ao, sss}` uniforms, 0 or 1.
 
 - [ ] Generate each set by rendering a height function to a texture, then deriving normals from it. Colour maps are sRGB; the others are linear.
-- [ ] Banks and snow caps use `MeshSSSNodeMaterial` with a pale blue-white thickness colour. Set `receivedShadowPositionNode` to the world position moved 1.2m towards the sun. Ground uses a wrap term. Add sparse snow sparkle that depends on the view angle.
+- [ ] Banks and snow caps use `MeshSSSNodeMaterial` with a pale blue-white thickness colour. The scattering and wrap terms use shadow sampled 1.2m towards the sun; direct diffuse and specular use the ordinary shadow. Ground uses a wrap term. Add sparse snow sparkle that depends on the view angle.
 - [ ] Structure materials blend in snow where the world normal's y is above 0.6, with a noisy edge.
 - [ ] Verify with `?lab`, a page showing a sphere and plane per material: no visible seams at 4x tiling, each flag visibly changes the result, backlit bank glows. Commit.
 
