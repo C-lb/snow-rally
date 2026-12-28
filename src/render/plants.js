@@ -209,20 +209,20 @@ function deadTree() {
   const height = 9, spine = [];
   for (let i = 0; i <= 5; i++) {
     const t = i / 5;
-    spine.push({ p: [between(-0.16, 0.16) * t * 2, t * height - (i ? 0 : 0.9), between(-0.16, 0.16) * t * 2], r: lerp(0.2, 0.035, t ** 0.8) });
+    spine.push({ p: [between(-0.09, 0.09) * t * 2, t * height - (i ? 0 : 0.9), between(-0.09, 0.09) * t * 2], r: lerp(0.2, 0.035, t ** 0.8) });
   }
   const near = sketch(), far = sketch();
   tube(near, spine, 7, { snow: 0.7 });
   tube(far, [spine[0], spine[3], spine[5]], 3, { snow: 0.7 });
   for (let i = 0; i < 26; i++) {
     const t = lerp(0.2, 0.97, (i + rng() * 0.6) / 26), f = t * 5, k = Math.min(4, Math.floor(f));
-    const root = spine[k].p.map((v, c) => lerp(Math.max(c === 1 ? 0 : v, v), spine[k + 1].p[c], f - k));
-    const a = i * 2.4 + between(-0.4, 0.4), long = lerp(2.3, 0.5, t) * between(0.45, 1.15);
+    const root = spine[k].p.map((v, c) => lerp(v, spine[k + 1].p[c], f - k));
+    const a = i * 2.4 + between(-0.4, 0.4), long = lerp(2.5, 0.6, t) * between(0.55, 1.15);
     const out = [Math.sin(a), 0, Math.cos(a)];
     const droop = between(-0.32, 0.12);
     const elbow = add(add(root, out, long * 0.5), [0, 1, 0], long * (droop * 0.5 + 0.12));
     const end = add(add(root, out, long), [0, 1, 0], long * droop);
-    const thick = lerp(0.05, 0.02, t);
+    const thick = lerp(0.075, 0.03, t);
     tube(near, [{ p: root, r: thick }, { p: elbow, r: thick * 0.7 }, { p: end, r: 0 }], 4, { snow: 1.3 });
     if (long > 0.8) {
       const side = [Math.cos(a), 0, -Math.sin(a)], way = rng() < 0.5 ? 1 : -1;

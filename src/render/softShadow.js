@@ -19,6 +19,7 @@ const NARROWEST = vec2(0.05, 0.012); // the same across and up the light, about 
 const TEXEL = 0.08; // metres, a little over the wide side of one
 const BIAS = 0.05; // metres along the light; nothing closer than this casts a shadow
 const LEAF_TAPS = 4, LEAF_BLUR = vec2(0.12, 0.06); // for leaves, in metres across and up the light
+const BESIDE = [0.35, 1]; // metres to either side to look for a wall
 const SEARCH_TAPS = { 8: 8, 16: 8, 32: 16 };
 
 const PER_METRE = vec2(1 / (2 * BOX.half), 1 / (BOX.above + BOX.below));
@@ -95,6 +96,15 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
       // The harmonic mean, which near things dominate. With a plain one, a hill behind
       // a snowbank would blur the bank's own shadow until light showed through.
       const away = found.div(nearness).toVar();
+      // The map only knows what is nearest the sun. In the shade of a wall, wherever a
+      // tree far beyond is in line with it, only the tree is seen, and its wide blur
+      // would let light in round it. A wall is there on both sides of the tree, so look.
+      If(away.greaterThan(4), () => {
+        const aside = vec2(mix(BESIDE[0], BESIDE[1], angle.div(Math.PI * 2).fract()).mul(PER_METRE.x), 0).toVar();
+        const gapAt = p => depth.sub(textureLoad(depthTexture, ivec2(p.clamp(0, 0.9999).mul(BOX.size))).x).mul(RANGE);
+        const left = gapAt(at.sub(aside)).toVar(), right = gapAt(at.add(aside)).toVar();
+        If(left.min(right).greaterThan(BIAS * 3), () => { away.assign(away.min(left.max(right))); });
+      });
       const radius = max(NARROWEST, away.mul(SPREAD).min(WIDEST)).toVar();
       const sum = float(0).toVar();
       Loop({ start: int(0), end: taps, type: 'int', condition: '<', name: 'k' }, ({ k }) => {

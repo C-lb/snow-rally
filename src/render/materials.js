@@ -478,8 +478,9 @@ function createIce(textures, sun) {
 // ---- Structures ----
 
 // A built surface with uvs in metres, and snow lying on whatever faces up, or where
-// `lying` says. `sky` is how much of the sky reaches it.
-function createStructure(textures, name, { tint = null, lying: where = null, sky = null } = {}) {
+// `lying` says. `sky` is how much of the sky reaches it, and `packed` fills its joints
+// with mortar and blown snow.
+function createStructure(textures, name, { tint = null, lying: where = null, sky = null, packed = false } = {}) {
   const set = textures[name];
   const at = uv();
   const base = colorAt(set, at.div(TILE[name]));
@@ -490,21 +491,36 @@ function createStructure(textures, name, { tint = null, lying: where = null, sky
   const snowRelief = reliefAt(textures.snow, lying.at);
   const cover = where ?? settled(textures);
   const bare = cover.oneMinus();
+  let face = base.rgb.mul(grime), shade = orm.r;
+  if (packed) {
+    const blown = blotch(textures.snow, at.div(2.3)).toVar();
+    const joint = smoothstep(0.1, 0.045, base.g).toVar(); // the darkest parts of the map
+    face = mix(face.mul(blown.mul(0.7).add(0.65)), mix(vec3(0.11, 0.105, 0.1), vec3(0.66, 0.71, 0.77), smoothstep(0.45, 0.6, blown)), joint);
+    shade = mix(shade, 1, joint.mul(0.6));
+  }
 
   const material = new SnowMaterial({ name });
   // Alpha is where the tint applies. material.color works as usual, so a clone can
   // be another colour.
   material.colorNode = mix(
-    (tint === null ? base.rgb.mul(grime) : base.rgb.mul(mix(vec3(1), materialColor.rgb, base.a))), vec3(0.87, 0.92, 0.97), cover);
+    (tint === null ? face : base.rgb.mul(mix(vec3(1), materialColor.rgb, base.a))), vec3(0.87, 0.92, 0.97), cover);
   if (tint !== null) material.color.set(tint);
   material.roughnessNode = roughnessOf(mix(orm.g, 0.86, cover));
   material.metalnessNode = orm.b.mul(bare);
-  material.aoNode = aoOf(mix(orm.r, 1, cover));
+  material.aoNode = aoOf(mix(shade, 1, cover));
   if (sky) material.aoNode = material.aoNode.mul(sky);
   material.normalNode = applyUvSlope(
     rise.u.mul(bare), rise.v.mul(bare), at, lying.slope(snowRelief).mul(cover).mul(0.8));
   material.wrapNode = WRAP_TINT.mul(cover).mul(flag.sss);
   return material;
+}
+
+// The bridge's planks. Snow is carried in on wheels and thins out from either end;
+// where it lies thick the planks are left out, which shows the road's own snow below.
+function createDeck(textures) {
+  const lying = smoothstep(0.42, 0.75, attribute('snowy', 'float').add(blotch(textures.snow, uv().div(vec2(1.1, 3.7))).sub(0.5)));
+  const material = createStructure(textures, 'timber', { lying, sky: attribute('sky', 'float') });
+  return Object.assign(material, { name: 'deck', maskNode: lying.lessThan(0.9) });
 }
 
 // ---- Plants ----
@@ -571,7 +587,7 @@ function createTree(textures, sun, air, light, fade = null) {
   const old = mix(vec3(0.008, 0.02, 0.016), vec3(0.014, 0.022, 0.014), chance);
   const young = mix(vec3(0.02, 0.068, 0.055), vec3(0.042, 0.075, 0.045), fract(chance.mul(7.3)));
   const green = mix(old, young, tuft.mul(0.85).add(open.mul(0.55)).sub(0.42).clamp());
-  const brown = mix(vec3(0.028, 0.02, 0.015), vec3(0.15, 0.115, 0.085), tuft);
+  const brown = mix(vec3(0.026, 0.021, 0.018), vec3(0.135, 0.115, 0.1), tuft);
   const bare = mix(green, brown, wood);
   material.colorNode = mix(bare, vec3(0.84, 0.905, 0.97), cover).mul(mix(0.7, 1, open));
   material.roughnessNode = roughnessOf(mix(0.78, 0.88, cover));
@@ -613,6 +629,14 @@ function cutOut(material, kept) {
   const first = new MeshBasicNodeMaterial({ name: `${material.name} depth`, side: material.side, colorWrite: false });
   Object.assign(first, { positionNode: material.positionNode, maskNode: kept, contextNode: same });
   return Object.assign(material, { first, contextNode: same, depthFunc: EqualDepth, depthWrite: false });
+}
+
+// Solids cast shadows from their far sides, and nothing within 5cm behind a caster
+// counts as shaded, which would leave a lit gap along the foot of a wall. This moves
+// casters that much nearer the sun, and no further, or thin things would shade their
+// own sunny side.
+function throwFromBehind(material, sun) {
+  material.castShadowPositionNode = (material.positionNode ?? positionLocal).add(sun.direction.mul(0.05));
 }
 
 // Only ever drawn into the shadow map. It stands a little behind the tree it is for,
@@ -753,7 +777,7 @@ export function createMaterials(textures, sun) {
   // far side, a bank's foot casts its shadow from the foot itself and light gets by.
   const sheet = material => Object.assign(material, { shadowSide: DoubleSide });
 
-  return {
+  const made = {
     ground: sheet(underTrees(setSnow(named('ground'), loose, sun), light)),
     road: underTrees(createRoad(textures, sun), light),
     // `crest` is 1 along the top of a bank and 0 at its edges.
@@ -764,7 +788,7 @@ export function createMaterials(textures, sun) {
 
     timber: createStructure(textures, 'timber'),
     bark: createStructure(textures, 'bark'),
-    stone: createStructure(textures, 'stone'),
+    stone: createStructure(textures, 'stone', { packed: true }),
     roofing: createStructure(textures, 'roofing'),
     paintedMetal: createStructure(textures, 'paintedMetal', { tint: 0x8f1d16 }),
     paintedWhite: createStructure(textures, 'paintedMetal', { tint: 0xd9d9d2 }),
@@ -772,12 +796,8 @@ export function createMaterials(textures, sun) {
     cladding: createStructure(textures, 'timber', { tint: 0xb04a34 }), // boards painted red long ago
     // Indoors, or as good as: no snow lies there, and little of the sky reaches in.
     indoors: createStructure(textures, 'timber', { lying: float(0), sky: attribute('sky', 'float') }),
-    deck: createStructure(textures, 'timber', {
-      // Snow carried in on wheels, thinning out from either end.
-      lying: smoothstep(0.42, 0.75, attribute('snowy', 'float').add(blotch(textures.snow, uv().div(vec2(1.1, 3.7))).sub(0.5))),
-      sky: attribute('sky', 'float'),
-    }),
-    window: createLamp({ name: 'window', color: 0x20130a, emissive: 0xff9a3c, emissiveIntensity: 2.4 }, 0.25),
+    deck: createDeck(textures),
+    window: createLamp({ name: 'window', color: 0x20130a, emissive: 0xff8428, emissiveIntensity: 1.5 }, 0.25),
 
     tree: createTree(textures, sun, air, light),
     treeFull: createTree(textures, sun, air, light, 'full'),
@@ -800,4 +820,6 @@ export function createMaterials(textures, sun) {
     tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff1a10, emissiveIntensity: 0.5 }, 0.3),
     ghost: createGhost(),
   };
+  for (const name of ['stone', 'timber', 'cladding', 'rock', 'pole', 'post']) throwFromBehind(made[name], sun);
+  return made;
 }

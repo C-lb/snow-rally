@@ -250,7 +250,7 @@ function coveredBridge(shop, { bridge }, terrain) {
     // It leans outwards a little further out than the ground behind it.
     const strip = 20, top = [s * (wall + 0.4), -0.06], foot = [s * 5.5, -5.9];
     shop.sheet('stone', 2, strip, (i, k) => {
-      const t = s > 0 ? 1 - i / 2 : i / 2, along = -half - 0.1 + (half + 0.1) * 2 * k / strip;
+      const t = s > 0 ? i / 2 : 1 - i / 2, along = -half - 0.1 + (half + 0.1) * 2 * k / strip;
       return { p: [top[0] + (foot[0] - top[0]) * t, top[1] + (foot[1] - top[1]) * t, along], uv: [along + s * 3.1, -t * 6.1] };
     });
     for (const u of [-9, -3, 3, 9]) {
@@ -319,7 +319,7 @@ function stoneWall(shop, line, { deep = 0.5, half = WALL.half, height = WALL.hei
     const x = mix('x'), z = mix('z');
     const full = Math.sqrt(Math.max(0, 1 - c * c)) * Math.sqrt(smooth(end));
     const w = c * (half + 0.05);
-    return { p: [x + mix('ax') * w, mix('y') + mix('tall') - 0.03 + full * (0.2 + 0.06 * lumps(x * 1.5, z * 1.5)), z + mix('az') * w] };
+    return { p: [x + mix('ax') * w, mix('y') + mix('tall') - 0.03 + full * (0.26 + 0.08 * lumps(x * 1.5, z * 1.5)), z + mix('az') * w] };
   });
 }
 
