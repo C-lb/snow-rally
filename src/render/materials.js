@@ -12,9 +12,10 @@ import {
   DoubleSide,
 } from 'three/webgpu';
 import {
-  BRDF_Lambert, attribute, cameraPosition, cameraViewMatrix, color, cos, diffuseColor, float, floor, fract, ivec2, log2,
-  materialColor, max, mix, normalView, normalWorldGeometry, positionGeometry, positionView, positionViewDirection,
-  positionWorld, sin, smoothstep, texture, uint, uniform, uv, vec2, vec3, vec4,
+  BRDF_Lambert, Fn, If, attribute, cameraPosition, cameraViewMatrix, cameraWorldMatrix, color, cos, diffuseColor, exp2,
+  float, floor, fract, int, ivec2, lightShadowMatrix, lightTargetDirection, log2, materialColor, max, min, mix,
+  normalView, normalWorldGeometry, positionGeometry, positionView, positionViewDirection, positionWorld, reference,
+  sin, smoothstep, step, texture, uint, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { hashCell, hashPair } from './tslNoise.js';
 import { TILE } from './textures.js';
@@ -29,12 +30,19 @@ const flag = materialFlags;
 
 // With noise off the colour comes from the smallest mipmap: the map's own average.
 const colorAt = (set, at) => texture(set.color, at).bias(flag.noise.oneMinus().mul(15));
-// Rise per metre along the map's u and v, and the height mask.
-function reliefAt(set, at) {
-  const n = texture(set.normal, at).toVar();
+// The same with explicit derivatives, for coordinates that jump between pixels.
+const gradAt = (map, at, dx, dy) => texture(map, at).grad(dx, dy);
+const colorGradAt = (set, at, dx, dy) => {
+  const spread = mix(4096, 1, flag.noise);
+  return gradAt(set.color, at, dx.mul(spread), dy.mul(spread));
+};
+// Rise per metre along the map's u and v, and the height mask, from a normal map's texel.
+function relief(texel) {
+  const n = texel.toVar();
   const facing = n.xyz.mul(2).sub(1);
   return { u: facing.x.negate().div(facing.z.max(0.2)), v: facing.y.negate().div(facing.z.max(0.2)), height: n.w };
 }
+const reliefAt = (set, at) => relief(texture(set.normal, at));
 // A height mask, or its middle value with noise off.
 const blotch = (set, at) => mix(0.5, texture(set.normal, at).w, flag.noise);
 
@@ -62,16 +70,62 @@ function applyUvSlope(u, v, at, worldSlope) {
   return normalView.sub(tangent.add(extra).mul(flag.normal)).normalize();
 }
 
-// Ground is textured from above, in world metres. Each layer is turned by its own
-// angle so that the tiles of different layers never line up.
-function layer(tile, degrees, shift = 0) {
+// A projection takes a position to map coordinates (p.U, p.V), so a map rising by u
+// and v per metre rises by U u + V v in the world.
+const project = (U, V, p) => vec2(p.dot(U), p.dot(V));
+const unproject = (U, V, { u, v }) => U.mul(u).add(V.mul(v));
+
+// Ground is textured from straight above, in world metres. A 40 degree face
+// stretches the map by 1.3, and none in the stage is much steeper. Each layer is
+// turned by its own angle so that the tiles of different layers never line up.
+export function layer(tile, degrees, shift = 0, p = positionWorld) {
   const c = Math.cos(degrees * Math.PI / 180), s = Math.sin(degrees * Math.PI / 180);
-  // Leaning on height as well keeps steep faces from smearing.
-  const p = positionWorld.xz.add(positionWorld.y.mul(vec2(0.45, 0.7)));
+  const U = vec3(c, 0, s), V = vec3(-s, 0, c);
+  return { at: project(U, V, p).div(tile).add(shift), slope: rise => unproject(U, V, rise) };
+}
+
+// Things with sides are textured along the world axes they face most: the nearest
+// axis, or the nearest two blended. `tall` stretches the map up the sides.
+export function facing(tile, { axes = 1, tall = 1, p = positionWorld, normal = normalWorldGeometry } = {}) {
+  const n = normal.abs().toVar();
+  const most = max(n.x, max(n.y, n.z)).toVar(), least = min(n.x, min(n.y, n.z)).toVar();
+  const x = step(most, n.x).toVar(), y = step(most, n.y).mul(x.oneMinus()).toVar();
+  const nearest = vec3(x, y, x.add(y).oneMinus()).toVar();
+  const dx = p.dFdx().toVar(), dy = p.dFdy().toVar();
+  const side = axis => {
+    const U = mix(vec3(1, 0, 0), vec3(0, 0, 1), axis.x).toVar();
+    const V = mix(vec3(0, 1 / tall, 0), vec3(0, 0, 1), axis.y).toVar();
+    return {
+      at: project(U, V, p).div(tile).toVar(),
+      dx: project(U, V, dx).div(tile).toVar(),
+      dy: project(U, V, dy).div(tile).toVar(),
+      slope: rise => unproject(U, V, rise),
+    };
+  };
+  const sides = [side(nearest)];
+  let share = float(1);
+  if (axes === 2) {
+    // The farthest axis, never the nearest one again.
+    const fx = step(n.x, least).mul(nearest.x.oneMinus()).toVar();
+    const fy = step(n.y, least).mul(nearest.y.oneMinus()).mul(fx.oneMinus()).toVar();
+    sides.push(side(vec3(1).sub(nearest).sub(vec3(fx, fy, fx.add(fy).oneMinus())).toVar()));
+    // An axis fades out before a third could take its place.
+    const weight = value => value.sub(0.5774).div(0.4226).max(0);
+    const first = weight(most).add(1e-4);
+    share = first.div(first.add(weight(n.x.add(n.y).add(n.z).sub(most).sub(least)))).toVar();
+  }
+  const blend = values => values.length === 1 ? values[0] : mix(values[1], values[0], share);
   return {
-    at: vec2(p.x.mul(c).add(p.y.mul(s)), p.y.mul(c).sub(p.x.mul(s))).div(tile).add(shift),
-    // Slopes along the layer's axes, as a world vector.
-    slope: ({ u, v }) => vec3(u.mul(c).sub(v.mul(s)), 0, u.mul(s).add(v.mul(c))),
+    sides,
+    read: map => blend(sides.map(({ at, dx, dy }) => gradAt(map, at, dx, dy))),
+    color: set => blend(sides.map(({ at, dx, dy }) => colorGradAt(set, at, dx, dy))),
+    relief(set) {
+      const found = sides.map(({ at, dx, dy, slope }) => {
+        const rise = relief(gradAt(set.normal, at, dx, dy));
+        return { slope: slope(rise), height: rise.height };
+      });
+      return { slope: blend(found.map(f => f.slope)), height: blend(found.map(f => f.height)) };
+    },
   };
 }
 
@@ -79,8 +133,12 @@ function layer(tile, degrees, shift = 0) {
 
 // Snow scatters light sideways under its surface. On top of three's lighting this
 // adds wrapNode, which carries light past the edge of the sunlit side, and
-// glintNode: a facet's normal in view space, with its brightness in w. Both use
-// the light after shadowing, so neither shows in shade.
+// glintNode, the brightness of ice facets that catch the sun.
+//
+// Light inside the snow can enter where the surface itself is in its own shade.
+// With scatterReachNode set, scattering and wrap read the shadow 1.2m towards the sun
+// where it is 1, and just behind the surface where it is 0. The rest of the lighting
+// always uses the shadow at the surface.
 class SnowMaterial extends MeshSSSNodeMaterial {
   static get type() { return 'SnowMaterial'; }
 
@@ -88,26 +146,30 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     super(parameters);
     this.wrapNode = null;
     this.glintNode = null;
+    this.scatterReachNode = null;
   }
 
   setupLightingModel(builder) {
     const model = super.setupLightingModel(builder);
-    const { wrapNode, glintNode } = this;
+    const { wrapNode, glintNode, scatterReachNode } = this;
+    const scatters = model.useSSS;
+    // three lights its scattering with the surface's shadow, so that term is added below.
+    model.useSSS = false;
     const direct = model.direct;
     model.direct = function (input, b) {
       direct.call(this, input, b);
-      const { lightDirection, lightColor, reflectedLight } = input;
+      const { lightDirection, lightColor, lightNode, reflectedLight } = input;
+      const inside = scatterReachNode ? innerLight(lightNode, lightColor, scatterReachNode).toVar() : lightColor;
+      if (scatters) reflectedLight.directDiffuse.addAssign(scattering(b.material, lightDirection).mul(inside));
       if (wrapNode) {
-        const facing = normalView.dot(lightDirection);
-        const wrapped = facing.add(WRAP).div(1 + WRAP).max(0).div(1 + WRAP);
+        const lean = normalView.dot(lightDirection);
+        const wrapped = lean.add(WRAP).div(1 + WRAP).max(0).div(1 + WRAP);
         reflectedLight.directDiffuse.addAssign(
-          wrapped.sub(facing.max(0)).max(0).mul(wrapNode).mul(lightColor).mul(BRDF_Lambert({ diffuseColor })));
+          wrapped.sub(lean.max(0)).max(0).mul(wrapNode).mul(inside).mul(BRDF_Lambert({ diffuseColor })));
       }
       if (glintNode) {
-        const half = lightDirection.add(positionViewDirection).normalize();
-        const flash = glintNode.xyz.dot(half).abs().pow(260).mul(glintNode.w)
-          .mul(smoothstep(-0.05, 0.1, normalView.dot(lightDirection)));
-        reflectedLight.directSpecular.addAssign(lightColor.mul(flash));
+        reflectedLight.directSpecular.addAssign(
+          lightColor.mul(glintNode).mul(smoothstep(-0.05, 0.1, normalView.dot(lightDirection))));
       }
     };
     return model;
@@ -116,64 +178,145 @@ class SnowMaterial extends MeshSSSNodeMaterial {
 const WRAP = 0.4;
 const WRAP_TINT = vec3(0.88, 0.95, 1); // red light is absorbed first
 
+// The term from three's SSSLightingModel.
+function scattering(material, lightDirection) {
+  const half = lightDirection.add(normalView.mul(material.thicknessDistortionNode)).normalize();
+  const through = positionViewDirection.dot(half.negate()).saturate()
+    .pow(material.thicknessPowerNode).mul(material.thicknessScaleNode);
+  return through.add(material.thicknessAmbientNode).mul(material.thicknessColorNode).mul(material.thicknessAttenuationNode);
+}
+
+// The light that gets inside the snow. It reads the map that the light's own shadow
+// has already drawn, a single filtered tap at each place.
+//
+// Neither tap is at the surface, where a slope facing away from the sun would shade
+// itself in bands. Shadow maps hold the faces turned away from the light, so moving
+// back from the sun leaves a sunlit slope lit. That tap stays level, so as not to
+// sink into the ground.
+const REACH = 1.2, BEHIND = 0.3; // metres
+function innerLight(lightNode, lightColor, reach) {
+  const { light, shadowNode, baseColorNode } = lightNode;
+  if (!shadowNode || !baseColorNode || lightColor === baseColorNode) return lightColor; // no shadow here
+  return Fn(() => {
+    const { shadow, shadowMap } = shadowNode;
+    if (!shadowMap) return lightColor;
+    const towards = cameraWorldMatrix.mul(vec4(lightTargetDirection(light), 0)).xyz.toVar();
+    const bias = reference('bias', 'float', shadow);
+    const lit = shift => {
+      const at = lightShadowMatrix(light).mul(vec4(positionWorld.add(shift), 1)).toVar();
+      const spot = vec3(at.x, at.y.oneMinus(), at.z.add(bias)).toVar();
+      const off = spot.xy.sub(0.5).abs().toVar();
+      return max(off.x, off.y).greaterThan(0.5).or(spot.z.greaterThan(1))
+        .select(1, texture(shadowMap.depthTexture, spot.xy).compare(spot.z));
+    };
+    const inside = mix(lit(towards.mul(vec3(-BEHIND, 0, -BEHIND))), lit(towards.mul(REACH)), reach);
+    return baseColorNode.mul(mix(1, inside, reference('intensity', 'float', shadow)));
+  })();
+}
+
 // Sparse ice facets. Each cell of a grid on the ground holds one, facing a random
-// way. Cells double in size with distance to stay a few pixels wide.
-function glints(amount) {
-  const away = cameraPosition.sub(positionWorld).length().toVar();
-  const size = log2(away.mul(0.0055).max(0.008)).ceil().exp2();
-  const p = positionWorld.xz.div(size).toVar();
-  const cell = ivec2(floor(p));
-  const bits = hashCell(cell, uint(77)).toVar();
-  const spot = hashPair(bits), aim = hashPair(hashCell(cell, uint(78))).toVar();
-  const y = aim.x.mul(2).sub(1), turn = aim.y.mul(Math.PI * 2), r = y.mul(y).oneMinus().max(0).sqrt();
-  const facet = cameraViewMatrix.mul(vec4(cos(turn).mul(r), y, sin(turn).mul(r), 0)).xyz;
-  const dot = smoothstep(0.15, 0.06, fract(p).sub(spot.mul(0.6).add(0.2)).length());
-  return vec4(facet, dot.mul(smoothstep(45, 12, away)).mul(amount).mul(flag.noise));
+// way. A facet is drawn as a soft dot of fixed size on screen, and cells are always
+// several pixels across their short side, so that dots neither fall between pixels
+// nor get cut off. Two cell sizes fade into each other with distance.
+const GLINT_FADE = [12, 45]; // metres
+function glints(sun, amount) {
+  const p = positionWorld.xz;
+  // Out here because derivatives can't be taken inside a branch.
+  const dx = p.dFdx().toVar(), dy = p.dFdy().toVar();
+  const towards = cameraPosition.sub(positionWorld).toVar();
+  const away = towards.length().toVar();
+
+  return Fn(() => {
+    const total = float(0).toVar();
+    If(away.lessThan(GLINT_FADE[1]).and(flag.noise.greaterThan(0)), () => {
+      const half = towards.div(away).add(sun.direction).normalize().toVar();
+      const area = dx.x.mul(dy.y).sub(dx.y.mul(dy.x)).toVar();
+      const perArea = area.abs().max(1e-10).reciprocal().mul(area.lessThan(0).select(-1, 1)).toVar();
+      const level = log2(dx.dot(dx).add(dy.dot(dy)).sqrt().mul(8).max(0.008)).toVar();
+      const base = floor(level).toVar(), blend = fract(level).toVar();
+      for (const [power, weight] of [[base, blend.oneMinus()], [base.add(1), blend]]) {
+        const size = exp2(power).toVar();
+        const q = p.div(size).toVar();
+        const cell = ivec2(floor(q)).toVar(), seed = uint(int(power).add(64)).mul(uint(2)).toVar();
+        const off = hashPair(hashCell(cell, seed)).mul(0.5).add(0.25).sub(fract(q)).mul(size).toVar();
+        const pixels = vec2(
+          off.x.mul(dy.y).sub(off.y.mul(dy.x)), off.y.mul(dx.x).sub(off.x.mul(dx.y))).mul(perArea).toVar();
+        const apart = pixels.dot(pixels).toVar();
+        If(apart.lessThan(5), () => { // beyond that a dot is under 0.1%
+          const aim = hashPair(hashCell(cell, seed.add(uint(1)))).toVar();
+          const y = aim.x.mul(2).sub(1), turn = aim.y.mul(Math.PI * 2), r = y.mul(y).oneMinus().max(0).sqrt();
+          const facet = vec3(cos(turn).mul(r), y, sin(turn).mul(r));
+          // A bigger cell stands for more facets, so it is likelier to flash.
+          const sharp = away.mul(0.0075).max(0.008).div(size).mul(260).clamp(40, 260);
+          total.addAssign(facet.dot(half).abs().pow(sharp).mul(apart.mul(-1.4).exp()).mul(weight));
+        });
+      }
+    });
+    return total.mul(0.5).mul(smoothstep(GLINT_FADE[1], GLINT_FADE[0], away)).mul(amount).mul(flag.noise);
+  })();
 }
 
 // Loose snow seen from above: grain, drifts and broad patches, each on its own
 // scale and angle, which also hides the tiling.
-function looseSnow(textures, { tile = TILE.snow, near = 1, far = 1, broad = 1 } = {}) {
-  const fine = layer(tile, 0), drift = layer(tile * 6.7, 37, 0.31), patch = layer(tile * 43, 71, 0.67);
+function looseSnow(textures) {
+  const fine = layer(TILE.snow, 0), drift = layer(TILE.snow * 6.7, 37, 0.31), patch = layer(TILE.snow * 43, 71, 0.67);
   const fineRelief = reliefAt(textures.snow, fine.at);
   const driftRelief = reliefAt(textures.snow, drift.at), patchRelief = reliefAt(textures.snow, patch.at);
-  const orm = texture(textures.snow.orm, fine.at);
+  return snowLook({
+    base: colorAt(textures.snow, fine.at),
+    orm: texture(textures.snow.orm, fine.at),
+    height: fineRelief.height,
+    cover: driftRelief.height.mul(0.6).add(patchRelief.height.mul(0.4)),
+    slope: fine.slope(fineRelief).add(drift.slope(driftRelief)).add(patch.slope(patchRelief)),
+  });
+}
+
+// Snow lying on things, which can face any way.
+function cappedSnow(textures) {
+  const fine = facing(1.6, { axes: 2 }), drift = facing(10.7, { axes: 2 });
+  const fineRelief = fine.relief(textures.snow), driftRelief = drift.relief(textures.snow);
+  return snowLook({
+    base: fine.color(textures.snow),
+    orm: fine.read(textures.snow.orm),
+    height: fineRelief.height,
+    cover: driftRelief.height,
+    slope: fineRelief.slope.mul(0.8).add(driftRelief.slope.mul(0.5)),
+  });
+}
+
+function snowLook({ base, orm, height, cover, slope }) {
   // 0 in scoured hollows, 1 on fresh drifts.
-  const fresh = mix(0.5, driftRelief.height.mul(0.6).add(patchRelief.height.mul(0.4)), flag.noise).toVar();
-  const slope = fine.slope(fineRelief).mul(near)
-    .add(drift.slope(driftRelief).mul(far)).add(patch.slope(patchRelief).mul(broad)).toVar();
+  const fresh = mix(0.5, cover, flag.noise).toVar();
   return {
-    color: colorAt(textures.snow, fine.at).rgb.mul(mix(vec3(0.84, 0.91, 0.98), vec3(1.03, 1.02, 1), smoothstep(0.25, 0.7, fresh))),
-    slope,
+    color: base.rgb.mul(mix(vec3(0.84, 0.91, 0.98), vec3(1.03, 1.02, 1), smoothstep(0.25, 0.7, fresh))),
+    slope: slope.toVar(),
     roughness: orm.g.sub(smoothstep(0.55, 0.3, fresh).mul(0.18)),
     ao: orm.r.mul(smoothstep(0.1, 0.62, fresh).mul(0.35).add(0.65)), // drifts shade their hollows
-    height: fineRelief.height,
-    fresh,
+    height,
   };
 }
 
 // How much a surface faces up out of the snow line, with a ragged edge. Uses the
 // world normal, so it holds for any rotation. 1 is covered.
 function settled(textures, from = 0.6, ragged = 0.3) {
-  const p = positionWorld;
-  const edge = blotch(textures.snow, p.xz.add(vec2(p.y.mul(0.7), p.y.mul(0.4))).div(1.7)).sub(0.5);
+  const edge = blotch(textures.snow, positionWorld.xz.div(1.7)).sub(0.5);
   return smoothstep(-0.05, 0.05, normalWorldGeometry.y.add(edge.mul(ragged)).sub(from)).toVar();
 }
 
-function setSnow(material, snow) {
+function setSnow(material, snow, sun) {
   material.colorNode = snow.color;
   material.normalNode = applySlope(snow.slope);
   material.roughnessNode = roughnessOf(snow.roughness);
   material.aoNode = aoOf(snow.ao);
   material.wrapNode = WRAP_TINT.mul(material.aoNode).mul(flag.sss);
-  material.glintNode = glints(1);
+  material.glintNode = glints(sun, 1);
   return material;
 }
 
-// Light coming through from behind, for banks and caps. `sun` looks up the shadow
-// nearer the sun, so a bank doesn't shade its own glow. `thin` is how little snow
-// the light has to cross, 0 to 1.
-function setGlow(material, sun, thin) {
+// Light coming through from behind, for banks and caps. `thin` is how little snow
+// the light has to cross, 0 to 1. `reach` is how much of that light arrives at all:
+// none at a bank's foot, which has to match the shaded ground it meets.
+function setGlow(material, sun, thin, reach = float(1)) {
   // Only the side facing away from the sun has light arriving from within.
   const behind = smoothstep(0.1, -0.3, normalWorldGeometry.dot(sun.direction));
   material.thicknessColorNode = vec3(0.7, 0.87, 1).mul(behind).mul(thin).mul(flag.sss);
@@ -182,7 +325,7 @@ function setGlow(material, sun, thin) {
   material.thicknessPowerNode = float(3);
   material.thicknessScaleNode = float(1);
   material.thicknessAttenuationNode = float(0.22);
-  material.receivedShadowPositionNode = positionWorld.add(sun.direction.mul(1.2));
+  material.scatterReachNode = reach;
   return material;
 }
 
@@ -193,14 +336,23 @@ export const RUT = { half: 0.78, width: 0.22, depth: 0.034 };
 // Packed snow with polished wheel ruts. Takes the road's own uvs (metres across,
 // metres along) and its `line` attribute: the driving line's offset, then the
 // cosine and sine of the heading.
-function createRoad(textures) {
+function createRoad(textures, sun) {
   const line = attribute('line', 'vec3');
   const at = uv();
   const across = at.x, along = at.y;
-  const near = vec2(across, along).div(TILE.packedSnow);
+  // The near map is read twice, from places that change every few metres, or its
+  // repeats would show.
+  const place = blotch(textures.snow, vec2(across, along).div(23)).mul(14).toVar();
+  const near = vec2(across, along).div(TILE.packedSnow).toVar();
+  const dx = near.dFdx().toVar(), dy = near.dFdy().toVar();
+  const spots = [floor(place), floor(place).add(1)].map(i => near.add(fract(vec2(0.7549, 0.5698).mul(i))).toVar());
+  const turn = smoothstep(0.25, 0.75, fract(place)).toVar();
+  const both = read => mix(read(spots[0]), read(spots[1]), turn);
+  const fine = relief(both(at => gradAt(textures.packedSnow.normal, at, dx, dy)));
+  const packed = both(at => colorGradAt(textures.packedSnow, at, dx, dy)).toVar();
+  const orm = gradAt(textures.packedSnow.orm, mix(spots[0], spots[1], step(0.5, turn)), dx, dy);
   const wide = vec2(across.mul(0.8).add(along.mul(0.6)), along.mul(0.8).sub(across.mul(0.6))).div(TILE.packedSnow * 4.3);
-  const relief = reliefAt(textures.packedSnow, near), broad = reliefAt(textures.packedSnow, wide);
-  const packed = colorAt(textures.packedSnow, near), orm = texture(textures.packedSnow.orm, near);
+  const broad = reliefAt(textures.packedSnow, wide);
   // Long uneven patches, stretched along the road.
   const wear = blotch(textures.snow, vec2(across.div(7), along.div(41))).toVar();
 
@@ -230,14 +382,14 @@ function createRoad(textures) {
   material.aoNode = aoOf(orm.r.mul(polish.min(1).mul(0.12).oneMinus()));
   // Ice fills the small dents; the grooves themselves stay.
   const calm = mix(1, 0.3, ice);
-  const u = relief.u.mul(calm).add(broad.u.mul(0.8).add(broad.v.mul(-0.6)).mul(0.6))
+  const u = fine.u.mul(calm).add(broad.u.mul(0.8).add(broad.v.mul(-0.6)).mul(0.6))
     .add(slopeAcross.mul(RUT.depth / RUT.width));
-  const v = relief.v.mul(calm).add(broad.u.mul(0.6).add(broad.v.mul(0.8)).mul(0.6));
+  const v = fine.v.mul(calm).add(broad.u.mul(0.6).add(broad.v.mul(0.8)).mul(0.6));
   // Across the road is (cos, 0, -sin) in the world, along it is (sin, 0, cos).
   material.normalNode = applySlope(vec3(
     u.mul(line.y).add(v.mul(line.z)), 0, v.mul(line.y).sub(u.mul(line.z))));
   material.wrapNode = WRAP_TINT.mul(ice.mul(0.6).oneMinus()).mul(flag.sss);
-  material.glintNode = glints(ice.oneMinus().mul(0.5));
+  material.glintNode = glints(sun, ice.oneMinus().mul(0.5));
   return material;
 }
 
@@ -245,12 +397,12 @@ function createRoad(textures) {
 
 // Clear dark ice under patches of blown snow. `layers` holds the nodes the lake's
 // reflection needs: the snow cover (0 to 1), the ice's slope and its cracks.
-function createIce(textures) {
+function createIce(textures, sun) {
   const shallow = layer(TILE.ice, 12), broad = layer(TILE.ice * 4.7, 58, 0.4);
   const drift = layer(31, 24, 0.2), dust = layer(TILE.snow, 0);
   const surface = colorAt(textures.ice, shallow.at), wide = colorAt(textures.ice, broad.at);
   const orm = texture(textures.ice.orm, shallow.at);
-  const relief = reliefAt(textures.ice, shallow.at);
+  const swell = reliefAt(textures.ice, shallow.at);
   const snowRelief = reliefAt(textures.snow, dust.at);
 
   // A second set of cracks 25cm down, seen through the surface: shifted by the
@@ -266,7 +418,7 @@ function createIce(textures) {
   const blown = blotch(textures.snow, drift.at).add(snowRelief.height.sub(0.5).mul(0.3).mul(flag.noise));
   const snow = smoothstep(0.52, 0.68, blown).toVar();
   const cracks = surface.a.mul(flag.noise).toVar();
-  const slope = shallow.slope(relief).mul(0.7).toVar();
+  const slope = shallow.slope(swell).mul(0.7).toVar();
 
   const material = new SnowMaterial({ name: 'ice' });
   const water = mix(
@@ -276,7 +428,7 @@ function createIce(textures) {
   material.aoNode = aoOf(orm.r);
   material.normalNode = applySlope(mix(slope, dust.slope(snowRelief).mul(0.7), snow));
   material.wrapNode = WRAP_TINT.mul(snow).mul(flag.sss);
-  material.glintNode = glints(snow);
+  material.glintNode = glints(sun, snow);
   material.layers = { snow, slope, cracks };
   return material;
 }
@@ -288,8 +440,9 @@ function createStructure(textures, name, { tint = null } = {}) {
   const set = textures[name];
   const at = uv();
   const base = colorAt(set, at.div(TILE[name]));
-  const relief = reliefAt(set, at.div(TILE[name]));
+  const rise = reliefAt(set, at.div(TILE[name]));
   const orm = texture(set.orm, at.div(TILE[name]));
+  const grime = mix(1, orm.r.mul(0.25).add(0.75), flag.ao); // gathers in the joints
   const lying = layer(TILE.snow * 0.6, 0);
   const snowRelief = reliefAt(textures.snow, lying.at);
   const cover = settled(textures);
@@ -299,13 +452,13 @@ function createStructure(textures, name, { tint = null } = {}) {
   // Alpha is where the tint applies. material.color works as usual, so a clone can
   // be another colour.
   material.colorNode = mix(
-    tint === null ? base.rgb : base.rgb.mul(mix(vec3(1), materialColor.rgb, base.a)), vec3(0.87, 0.92, 0.97), cover);
+    (tint === null ? base.rgb.mul(grime) : base.rgb.mul(mix(vec3(1), materialColor.rgb, base.a))), vec3(0.87, 0.92, 0.97), cover);
   if (tint !== null) material.color.set(tint);
   material.roughnessNode = roughnessOf(mix(orm.g, 0.86, cover));
   material.metalnessNode = orm.b.mul(bare);
   material.aoNode = aoOf(mix(orm.r, 1, cover));
   material.normalNode = applyUvSlope(
-    relief.u.mul(bare), relief.v.mul(bare), at, lying.slope(snowRelief).mul(cover).mul(0.8));
+    rise.u.mul(bare), rise.v.mul(bare), at, lying.slope(snowRelief).mul(cover).mul(0.8));
   material.wrapNode = WRAP_TINT.mul(cover).mul(flag.sss);
   return material;
 }
@@ -313,18 +466,16 @@ function createStructure(textures, name, { tint = null } = {}) {
 // Needles: dark, streaked, letting a little light through, white on top.
 function createFoliage(textures) {
   const material = new SnowMaterial({ name: 'foliage', side: DoubleSide });
-  const p = positionWorld;
-  const at = vec2(p.x.add(p.z.mul(0.6)), p.y.mul(0.5).add(p.z.mul(0.3)));
-  const relief = reliefAt(textures.bark, at.div(0.45));
-  const needles = texture(textures.bark.orm, at.div(0.45));
-  const stand = blotch(textures.snow, p.xz.div(29)); // varies from tree to tree
-  const tuft = mix(0.5, relief.height, flag.noise).toVar();
+  const streaks = facing(0.45, { tall: 2 });
+  const needles = streaks.relief(textures.bark);
+  const stand = blotch(textures.snow, positionWorld.xz.div(29)); // varies from tree to tree
+  const tuft = mix(0.5, needles.height, flag.noise).toVar();
   const cover = settled(textures, 0.55, 0.75);
   const green = mix(color(0x14261d), color(0x35503a), tuft.mul(0.7).add(stand.sub(0.5).mul(0.9)).clamp());
   material.colorNode = mix(green, vec3(0.85, 0.91, 0.97), cover);
   material.roughnessNode = roughnessOf(mix(0.72, 0.88, cover));
-  material.aoNode = aoOf(needles.r);
-  material.normalNode = applySlope(vec3(relief.u, relief.v, relief.u.mul(0.6)).mul(mix(1.1, 0.35, cover)));
+  material.aoNode = aoOf(streaks.read(textures.bark.orm).r);
+  material.normalNode = applySlope(needles.slope.mul(mix(1.1, 0.2, cover)));
   material.wrapNode = mix(vec3(0.5, 0.8, 0.3), WRAP_TINT, cover).mul(flag.sss);
   return material;
 }
@@ -383,6 +534,9 @@ function createGlass() {
   return material;
 }
 
+const createLamp = (look, roughness) =>
+  Object.assign(new MeshStandardNodeMaterial(look), { roughnessNode: roughnessOf(roughness) });
+
 // The rival: flat tints, the darker one for windows, trim and tyres. `depth` is
 // drawn first and writes only depth, so that just the ghost's nearest surface shows
 // and not every part inside it.
@@ -402,16 +556,16 @@ export function createMaterials(textures, sun) {
   const named = (name, options) => Object.assign(new SnowMaterial(options), { name });
   const loose = looseSnow(textures); // shared, so that banks run into the ground without a seam
   const crest = attribute('crest', 'float');
-  const capSnow = looseSnow(textures, { tile: 1.6, near: 0.8, far: 0.5, broad: 0 });
+  const thickness = mix(0.5, loose.height, flag.noise);
 
   return {
-    ground: setSnow(named('ground'), loose),
-    road: createRoad(textures),
+    ground: setSnow(named('ground'), loose, sun),
+    road: createRoad(textures, sun),
     // `crest` is 1 along the top of a bank and 0 at its edges.
-    bank: setGlow(setSnow(named('bank'), loose), sun,
-      crest.pow(2).mul(mix(0.6, 1.4, loose.height))),
-    snowCap: setGlow(setSnow(named('snowCap'), capSnow), sun, float(0.5)),
-    ice: createIce(textures),
+    bank: setGlow(setSnow(named('bank'), loose, sun), sun,
+      crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)),
+    snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun), sun, float(0.5)),
+    ice: createIce(textures, sun),
 
     timber: createStructure(textures, 'timber'),
     bark: createStructure(textures, 'bark'),
@@ -426,10 +580,8 @@ export function createMaterials(textures, sun) {
     trim: createCarPart(textures, { name: 'trim', color: 0x17191c, roughness: 0.72 }, 0.28, 0.5),
     rim: createCarPart(textures, { name: 'rim', color: 0xe6e2d6, roughness: 0.4, metalness: 0.3 }, -0.12),
     tyre: createTyre(textures),
-    lights: new MeshStandardNodeMaterial(
-      { name: 'lights', color: 0xfff4dc, roughness: 0.2, emissive: 0xffe9c0, emissiveIntensity: 1.2 }),
-    tail: new MeshStandardNodeMaterial(
-      { name: 'tail', color: 0x7a0d0d, roughness: 0.3, emissive: 0xff1a10, emissiveIntensity: 0.5 }),
+    lights: createLamp({ name: 'lights', color: 0xfff4dc, emissive: 0xffe9c0, emissiveIntensity: 1.2 }, 0.2),
+    tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff1a10, emissiveIntensity: 0.5 }, 0.3),
     ghost: createGhost(),
   };
 }

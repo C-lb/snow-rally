@@ -36,7 +36,7 @@ const cells = (p, fx, fy, seed, jitter = 1) => voronoi(p.mul(vec2(fx, fy)), ivec
 const pick = (x, y, nx, ny, seed) => hashPair(hashCell(wrapCell(ivec2(x, y), ivec2(nx, ny)), uint(seed)));
 
 // height(p) gives vec4(height in metres, and three masks to pass on to shade).
-// shade(s, p, ao) gives {color, roughness, metalness, alpha}; alpha is a spare
+// shade(s, p) gives {color, roughness, metalness, alpha}; alpha is a spare
 // channel in the colour map.
 const SETS = {
   // Wind-worked powder: soft lumps, thin crust ridges, grains.
@@ -125,13 +125,13 @@ const SETS = {
         rounded.mul(0.0035).add(board.y.mul(0.003)).add(grain.mul(0.0011)).sub(split.mul(0.0022)).sub(groove.mul(0.012)),
         grain, max(groove, split.mul(0.7)), board.y.mul(0.5).add(eye.mul(0.5)));
     },
-    shade(s, p, ao) {
+    shade(s, p) {
       const eye = smoothstep(0.55, 0.9, s.w);
       const wood = mix(color(0x51402f), color(0x937a5d), s.y.mul(0.75).add(0.5).clamp())
         .mul(s.w.min(0.5).mul(0.9).add(0.72));
       const weathered = mix(wood, color(0x84827f), smoothstep(-0.2, 0.7, clouds(p, 3, 4, 361, 3)).mul(0.4).add(0.45));
       return {
-        color: mix(weathered, color(0x2a1c13), max(s.z.mul(0.85), eye.mul(0.7))).mul(ao.mul(0.25).add(0.75)),
+        color: mix(weathered, color(0x2a1c13), max(s.z.mul(0.85), eye.mul(0.7))),
         roughness: mix(0.74, 0.9, s.y.mul(0.5).add(0.5)).add(s.z.mul(0.06)),
       };
     },
@@ -147,10 +147,10 @@ const SETS = {
       const flake = clouds(q, 22, 9, 431, 5).toVar();
       return vec4(ridge.mul(0.013).add(flake.mul(0.005)), ridge, flake, clouds(q, 9, 5, 441, 3));
     },
-    shade(s, p, ao) {
+    shade(s) {
       const plate = mix(color(0x4d4037), color(0x857465), s.w.mul(0.7).add(s.z.mul(0.7)).add(0.45).clamp());
       return {
-        color: mix(color(0x2a201a), plate, s.y).mul(ao.mul(0.25).add(0.75)),
+        color: mix(color(0x2a201a), plate, s.y),
         roughness: mix(0.95, 0.82, s.y),
       };
     },
@@ -181,11 +181,11 @@ const SETS = {
       const rough = clouds(p, 9, 9, 561, 6).toVar();
       return vec4(face.mul(tone.y.mul(0.018).add(0.026)).add(rough.mul(face.mul(0.011).add(0.003))), face, tone.x, rough);
     },
-    shade(s, p, ao) {
+    shade(s, p) {
       const tone = mix(color(0x5b6068), color(0x96928a), s.z.mul(0.8).add(s.w.mul(0.5)).clamp());
       const lichen = smoothstep(0.25, 0.6, clouds(p, 9, 9, 571, 4));
       return {
-        color: mix(color(0x2f3236), mix(tone, color(0x8d9080), lichen.mul(0.5)), s.y).mul(ao.mul(0.25).add(0.75)),
+        color: mix(color(0x2f3236), mix(tone, color(0x8d9080), lichen.mul(0.5)), s.y),
         roughness: mix(0.96, 0.8, s.y).add(s.w.mul(0.1)),
       };
     },
@@ -209,10 +209,10 @@ const SETS = {
         lower.oneMinus().mul(0.016).add(slate.x.mul(0.004)).add(layers.mul(0.0024)).sub(gap.mul(0.012)),
         slate.x, gap, layers);
     },
-    shade(s, p, ao) {
+    shade(s) {
       const slate = mix(color(0x363d48), color(0x69696d), s.y).mul(s.w.mul(0.3).add(1));
       return {
-        color: mix(slate, color(0x14171b), s.z.mul(0.9)).mul(ao.mul(0.25).add(0.75)),
+        color: mix(slate, color(0x14171b), s.z.mul(0.9)),
         roughness: mix(0.52, 0.72, s.w.mul(0.5).add(0.5)).add(s.z.mul(0.2)),
       };
     },
@@ -282,7 +282,7 @@ function drawSet(renderer, { height, shade }, tile) {
   }
   const ao = rise.div(8 * reach.length).mul(1.7).oneMinus().clamp(0.15, 1).toVar();
 
-  const { color: rgb, roughness, metalness = float(0), alpha = float(1) } = shade(here, p, ao);
+  const { color: rgb, roughness, metalness = float(0), alpha = float(1) } = shade(here, p);
   const maps = new RenderTarget(TEXTURE_SIZE, TEXTURE_SIZE, {
     count: 3, depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter,
     wrapS: RepeatWrapping, wrapT: RepeatWrapping,

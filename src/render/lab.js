@@ -115,7 +115,7 @@ export function createLab(renderer, textures) {
   // The bank lies across the sun's direction, so its near side is in shade.
   const towards = new Vector3().copy(sun.direction.value).setY(0).normalize();
   const bank = new Group();
-  bank.position.set(0, 0, 22);
+  bank.position.set(0, -0.02, 22); // level with the ground, or light gets in under its edge
   bank.rotation.y = Math.atan2(towards.x, towards.z);
   add(bankGeometry(24), materials.bank, 0, 0, 0, bank);
   scene.add(bank);
@@ -157,7 +157,7 @@ export function createLab(renderer, textures) {
     light.shadow.mapSize.set(2048, 2048);
     Object.assign(light.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 120 });
     light.shadow.bias = -0.0005;
-    light.shadow.normalBias = 0.02;
+    light.shadow.normalBias = 0.06; // less leaves a lit line along the foot of the bank
   }
 
   const view = name => {
