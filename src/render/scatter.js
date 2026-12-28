@@ -161,7 +161,7 @@ function chosen(name, geometry, data, sphere, sorted = false) {
 }
 
 // Returns {group, update}. Call update(cameraPos, seconds) once a frame, before
-// rendering; `seconds` drives the wind and is the time of day if left out.
+// rendering; `seconds` drives the wind, and follows the page's clock if left out.
 export function buildScatter(placements, materials) {
   const plants = createPlants();
   const { air } = materials;
