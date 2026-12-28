@@ -39,18 +39,16 @@ describe('advance', () => {
 describe('startLoop', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  function harness() {
+  function harness({ update = vi.fn(), render = vi.fn(), onError = vi.fn() } = {}) {
     let frame;
     const doc = new EventTarget();
     doc.hidden = false;
     vi.stubGlobal('document', doc);
     vi.stubGlobal('requestAnimationFrame', f => { frame = f; return 1; });
     vi.stubGlobal('cancelAnimationFrame', () => { frame = null; });
-    const update = vi.fn();
-    const render = vi.fn();
-    const stop = startLoop(update, render);
+    const stop = startLoop(update, render, onError);
     return {
-      update, render, stop, doc,
+      update, render, onError, stop, doc,
       tick: ms => frame?.(ms),
       setHidden(hidden) {
         doc.hidden = hidden;
@@ -77,6 +75,21 @@ describe('startLoop', () => {
     h.tick(60000);
     expect(h.update).not.toHaveBeenCalled();
     expect(h.render.mock.lastCall[0]).toBe(0);
+  });
+
+  test.each(['update', 'render'])('a throwing %s stops the loop and reports the error once', name => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const error = new Error('boom');
+    const thrower = vi.fn(() => { throw error; });
+    const h = harness({ [name]: thrower });
+    h.tick(1000);
+    h.tick(1000 + STEP * 2500);
+    h.tick(2000);
+    h.tick(3000);
+    expect(thrower).toHaveBeenCalledTimes(1);
+    expect(h.onError.mock.calls).toEqual([[error]]);
+    expect(log).toHaveBeenCalledWith(error);
+    log.mockRestore();
   });
 
   test('stop ends the loop', () => {

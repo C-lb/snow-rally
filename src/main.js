@@ -63,6 +63,7 @@ function startScene(renderer) {
       cube.rotation.y = previous + (angle - previous) * alpha;
       renderer.render(scene, camera);
     },
+    () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload'),
   );
 }
 

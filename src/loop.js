@@ -13,7 +13,8 @@ export function advance(accumulator, frameTime) {
   return { steps, accumulator: acc, alpha: acc / STEP };
 }
 
-export function startLoop(update, render) {
+// A throw from update or render stops the loop: it would only repeat every frame.
+export function startLoop(update, render, onError) {
   let accumulator = 0;
   let last = null;
   let id;
@@ -26,18 +27,30 @@ export function startLoop(update, render) {
   };
   document.addEventListener('visibilitychange', onVisibility);
 
-  const frame = now => {
-    id = requestAnimationFrame(frame);
+  const stop = () => {
+    cancelAnimationFrame(id);
+    document.removeEventListener('visibilitychange', onVisibility);
+  };
+
+  const step = now => {
     const r = advance(accumulator, last === null ? 0 : (now - last) / 1000);
     last = now;
     accumulator = r.accumulator;
     for (let i = 0; i < r.steps; i++) update(STEP);
     render(r.alpha);
   };
+
+  const frame = now => {
+    id = requestAnimationFrame(frame);
+    try {
+      step(now);
+    } catch (error) {
+      stop();
+      console.error(error);
+      onError?.(error);
+    }
+  };
   id = requestAnimationFrame(frame);
 
-  return () => {
-    cancelAnimationFrame(id);
-    document.removeEventListener('visibilitychange', onVisibility);
-  };
+  return stop;
 }

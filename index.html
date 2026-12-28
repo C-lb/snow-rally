@@ -23,6 +23,26 @@
   <canvas id="view"></canvas>
   <div id="panel" role="status"><p>Starting</p></div>
   <noscript><p style="position: fixed; top: 0; left: 0; padding: 24px">This game needs JavaScript.</p></noscript>
+  <!-- Not a module, so it still runs when main.js fails to load or never finishes starting. -->
+  <script>
+    (function () {
+      var panel = document.getElementById('panel');
+      var starting = panel.firstElementChild;
+      setTimeout(function () {
+        // main.js hides the panel or replaces its content once it has an answer.
+        if (panel.hidden || starting.parentNode !== panel) return;
+        var heading = document.createElement('h1');
+        heading.textContent = 'Still starting';
+        var body = document.createElement('p');
+        body.textContent = 'This is taking longer than usual. Retry to load the page again.';
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = 'Retry';
+        retry.addEventListener('click', function () { location.reload(); });
+        panel.replaceChildren(heading, body, retry);
+      }, 10000);
+    })();
+  </script>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
