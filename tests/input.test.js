@@ -100,3 +100,45 @@ describe('gamepad', () => {
     expect(pause).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('in menus', () => {
+  const on = selector => ({ closest: list => (list.split(', ').includes(selector) ? {} : null) });
+  const pressOn = (code, target) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { code, key: code });
+    Object.defineProperty(event, 'target', { value: target });
+    window.dispatchEvent(event);
+    return event;
+  };
+
+  test('a radio button keeps the arrows and space, and lets the other keys through', () => {
+    const paused = vi.fn(), toggled = vi.fn();
+    input.onAction('pause', paused);
+    input.onAction('effect', toggled);
+    const radio = on('input[type=radio]');
+    expect(pressOn('ArrowDown', radio).defaultPrevented).toBe(false);
+    expect(pressOn('Space', radio).defaultPrevented).toBe(false);
+    expect(input.read()).toMatchObject({ brake: 0, handbrake: 0 });
+    pressOn('Escape', radio);
+    pressOn('Digit4', radio);
+    expect(paused).toHaveBeenCalledOnce();
+    expect(toggled).toHaveBeenCalledWith('4');
+  });
+
+  test('space opens a summary', () => {
+    expect(pressOn('Space', on('summary')).defaultPrevented).toBe(false);
+  });
+
+  test('the A button confirms, once a press', () => {
+    const confirmed = vi.fn();
+    input.onAction('confirm', confirmed);
+    pads = [pad({ on: { 0: 1 } })];
+    input.read();
+    input.read();
+    expect(confirmed).toHaveBeenCalledOnce();
+    pads = [pad()];
+    input.read();
+    pads = [pad({ on: { 0: 1 } })];
+    input.read();
+    expect(confirmed).toHaveBeenCalledTimes(2);
+  });
+});

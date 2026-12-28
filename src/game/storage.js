@@ -11,6 +11,7 @@
 //   storage.getImport(code)      the imported ghost for a stage, or null
 //   storage.saveImport(ghost)    'saved' or 'failed'; replaces any earlier import
 //   storage.getRival(code)       the ghost settings.rival asks for, or null
+//   storage.canSave             whether anything will be here after a reload
 //   storage.settings             {name, quality, muted, rival}; assign to change
 
 import { cleanName, parseGhost } from './ghost.js';
@@ -47,6 +48,17 @@ export function createStorage(backend = browserStorage()) {
       return true;
     } catch {
       kept.set(key, value);
+      return false;
+    }
+  }
+
+  // Tries it, as only that tells: a browser can refuse, or have no room left.
+  function trySaving() {
+    try {
+      backend.setItem(`${PREFIX}test`, '1');
+      backend.removeItem(`${PREFIX}test`);
+      return true;
+    } catch {
       return false;
     }
   }
@@ -107,5 +119,5 @@ export function createStorage(backend = browserStorage()) {
     return settings.rival === 'import' ? getImport(code) : null;
   }
 
-  return { getBest, saveBest, getImport, saveImport, getRival, settings };
+  return { getBest, saveBest, getImport, saveImport, getRival, settings, canSave: trySaving() };
 }

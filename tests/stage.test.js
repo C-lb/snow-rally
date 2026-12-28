@@ -161,3 +161,8 @@ test('rng repeats per seed and stays in [0, 1)', () => {
   }
   expect(makeRng('a')()).not.toBe(makeRng('b')());
 });
+
+test('a code broken in the middle of a character survives being put in a link', () => {
+  const code = normaliseCode('a\ud800b');
+  expect(new URLSearchParams(`${new URLSearchParams({ stage: code })}`).get('stage')).toBe(code);
+});

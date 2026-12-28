@@ -1,14 +1,14 @@
 import { Scene, Vector3 } from 'three/webgpu';
+import { createAudio } from './audio.js';
 import { copyState, createCar, createState, interpolateState } from './game/car.js';
 import { createColliders } from './game/colliders.js';
 import { createRecorder, parseGhost } from './game/ghost.js';
 import { createRace, START_S } from './game/race.js';
 import { addSceneryColliders, bridgeRoom, placeScenery } from './game/scenery.js';
-import { createStage } from './game/stage.js';
+import { createStage, normaliseCode } from './game/stage.js';
 import { createStorage } from './game/storage.js';
 import { createTerrain } from './game/terrain.js';
 import { createInput } from './input.js';
-import { createReadout } from './readout.js';
 import { createCamera } from './render/camera.js';
 import { buildCar } from './render/carModel.js';
 import { createDrawnGround } from './render/drawnGround.js';
@@ -17,6 +17,7 @@ import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
 import { buildLake, reflect } from './render/lake.js';
 import { createMaterials, materialFlags } from './render/materials.js';
+import { createMenuCamera } from './render/menuCamera.js';
 import { createParticles } from './render/particles.js';
 import { createPost } from './render/post.js';
 import { createRenderer } from './render/renderer.js';
@@ -28,13 +29,18 @@ import { chooseBearing } from './render/sunPath.js';
 import { generateTextures } from './render/textures.js';
 import { createTracks } from './render/tracks.js';
 import { MAX_FRAME, startLoop, STEP } from './loop.js';
+import { createInterface } from './ui/interface.js';
+import { stageName } from './ui/menu.js';
 
 const BROWSERS = 'This game needs WebGPU. It works in current Chrome or Edge on Windows, macOS, '
   + 'ChromeOS and Android, in Safari 26 or later, and in Firefox 141 or later on Windows.';
 
 const canvas = document.querySelector('#view');
 const panel = document.querySelector('#panel');
-const hud = document.querySelector('#hud');
+const uiRoot = document.querySelector('#ui');
+
+let ui = null;
+let ended = false; // once there is a message, which stays until the page is loaded again
 
 function showMessage(title, text, button) {
   const heading = document.createElement('h1');
@@ -47,6 +53,9 @@ function showMessage(title, text, button) {
   action.addEventListener('click', () => location.reload());
   panel.replaceChildren(heading, body, action);
   panel.hidden = false;
+  ended = true;
+  ui?.close();
+  action.focus();
 }
 
 const FLY_SPEED = 30; // m/s
@@ -76,7 +85,7 @@ const stopped = () => showMessage('The game stopped', 'Something went wrong. Rel
 async function startLab(renderer, textures) {
   const { createLab } = await import('./render/lab.js');
   const lab = await createLab(renderer, textures);
-  hud.hidden = true;
+  uiRoot.hidden = true;
   const fit = createFit(renderer, lab.camera);
   window.__rally.lab = lab;
   return startLoop(() => {}, () => {
@@ -117,6 +126,16 @@ async function buildWorld(stage, terrain, materials, scene, sky) {
   return { placements, scatter, structures, lake, colliders, groundAt };
 }
 
+// Goes to another stage, which is a new page: to race at once, or to its menu. The mark
+// for racing is taken off again on arrival, so reloading or sharing the link opens the menu.
+const RACE = '#race';
+function visit(code, race) {
+  const url = new URL(location.href);
+  url.searchParams.set('stage', code);
+  url.hash = race ? RACE : '';
+  location.assign(url);
+}
+
 async function startScene(renderer, textures) {
   const params = new URLSearchParams(location.search);
   const stage = createStage(params.get('stage') ?? '');
@@ -154,9 +173,9 @@ async function startScene(renderer, textures) {
   const post = createPost(renderer, scene, camera, sun);
   particles.setDepth(post.depth);
   const race = createRace(stage, terrain);
-  const readout = createReadout(hud);
+  const audio = createAudio({ muted: storage.settings.muted });
   let recorder, rival;
-  let result = null; // what became of a finished run
+  let result = null; // a finished run: {ghost, saved, previous}
   let after = 0; // seconds since the finish, while the ghost drives in
 
   // Moves the car without smearing it across the frame.
@@ -166,6 +185,7 @@ async function startScene(renderer, textures) {
     view.snap();
     tracks.lift();
     post.cut();
+    audio.reset();
   };
 
   // Puts the run back to the countdown. The world stays as it is.
@@ -186,42 +206,35 @@ async function startScene(renderer, textures) {
     const { time, penalty, sectors } = race;
     const name = storage.settings.name;
     const ghost = recorder.finish({ code: stage.code, name, time, penalty, sectors });
-    const note = {
-      saved: 'New best', failed: 'New best, but it could not be saved.', slower: '',
-    }[storage.saveBest(ghost)];
-    result = { ghost, note };
+    const previous = storage.getBest(stage.code);
+    result = { ghost, previous, saved: storage.saveBest(ghost) };
   };
 
   const input = createInput();
   let scripted = null; // stands in for the player, for test scripts
-  input.onAction('recover', () => {
-    const at = race.recover();
-    if (at !== null) putCar(at);
-  });
-  input.onAction('restart', () => {
-    input.clear();
-    restart();
-  });
-  input.onAction('pause', () => {
-    if (race.phase === 'paused') return race.resume();
-    race.pause();
-    input.clear();
-  });
-  input.onAction('camera', () => {
-    view.cycle();
-    post.cut();
-  });
-  input.onAction('effect', key => effects.toggle(key));
+  let driven = { throttle: 0 }; // what the car was last given of it
 
-  // Looking away pauses. Only the pause button resumes.
-  const lookAway = () => {
-    race.pause();
-    input.clear();
+  // What the interface sees and does. See interface.js.
+  const game = {
+    stage, race, storage, effects, audio, input, restart, visit,
+    car: shown, ghost: ghostCar.state,
+    get rival() { return rival; },
+    get result() { return result; },
+    get throttle() { return driven.throttle; },
+    get surface() { return terrain.surface(shown.x, shown.z); },
+    racing: location.hash === RACE,
+    recover() {
+      const at = race.recover();
+      if (at !== null) putCar(at);
+    },
+    cycleCamera() {
+      view.cycle();
+      post.cut();
+    },
+    importGhost: ghost => storage.saveImport(ghost) === 'saved',
   };
-  window.addEventListener('blur', lookAway);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) lookAway();
-  });
+  ui = createInterface(uiRoot, game);
+  const menuView = createMenuCamera(terrain, camera);
 
   // Behind and above the road at s, looking forward.
   const place = s => {
@@ -239,7 +252,7 @@ async function startScene(renderer, textures) {
   };
 
   const fly = params.has('fly');
-  hud.hidden = fly;
+  uiRoot.hidden = fly;
   let s = 0;
   let previous = 0;
   window.__rally.state = {
@@ -258,11 +271,12 @@ async function startScene(renderer, textures) {
     if (!parsed.ok) return parsed;
     const { code } = parsed.ghost;
     if (code !== stage.code) return { ok: false, code, error: `This ghost is for the stage "${code}".` };
-    const saved = storage.saveImport(parsed.ghost) === 'saved';
+    const saved = game.importGhost(parsed.ghost);
     storage.settings.rival = 'import';
-    restart();
+    ui.begin();
     return { ok: true, code, saved };
   };
+  window.__rally.begin = ui.begin; // past the menu
   let windTime = null; // seconds, or null to follow the clock
   window.__rally.holdWind = seconds => { windTime = seconds; };
   Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, tracks, effects, post });
@@ -327,6 +341,8 @@ async function startScene(renderer, textures) {
   view.snap();
   post.cut();
 
+  if (game.racing) history.replaceState(null, '', location.pathname + location.search);
+  if (!ended && !fly) ui.open();
   let lastFrame = performance.now();
 
   return startLoop(
@@ -343,7 +359,8 @@ async function startScene(renderer, textures) {
       const player = input.read(); // paused or not: it notices gamepad buttons
       copyState(car.state, before);
       if (race.phase === 'paused') return;
-      car.step(race.controls(scripted ?? player, car.state.speed), dt);
+      driven = race.controls(scripted ?? player, car.state.speed);
+      car.step(driven, dt);
       const recoverTo = race.update(car.state, dt);
       if (recoverTo !== null) putCar(recoverTo);
       if (result) {
@@ -362,13 +379,15 @@ async function startScene(renderer, textures) {
       model.sync(shown);
       if (fly) place(previous + (s - previous) * alpha);
       else {
-        view.update(shown, frameTime);
+        if (ui.inMenu) menuView(shown, now / 1000);
+        else view.update(shown, frameTime);
         const lag = race.phase === 'running' ? (1 - alpha) * STEP : 0;
         ghostCar.update(rival, race.time + after - lag, shown, camera);
-        readout(race, rival, result?.note);
         tracks.push(shown);
+        ui.update(frameTime);
       }
-      draw(frameTime, race.phase === 'paused' ? 0 : frameTime, windTime ?? now / 1000);
+      const still = race.phase === 'paused' && !ui.inMenu;
+      draw(frameTime, still ? 0 : frameTime, windTime ?? now / 1000);
     },
     stopped,
   );
@@ -394,10 +413,16 @@ async function start() {
     showMessage('Graphics reset', 'The graphics device was reset. Reload to carry on.', 'Reload');
   };
 
+  const params = new URLSearchParams(location.search);
+  if (!params.has('lab')) {
+    const loading = panel.querySelector('p');
+    if (loading) loading.textContent = `Loading ${stageName(normaliseCode(params.get('stage') ?? ''))}`;
+  }
+
   try {
     const textures = await generateTextures(renderer);
     if (lost) return; // the message is already up
-    stop = new URLSearchParams(location.search).has('lab')
+    stop = params.has('lab')
       ? await startLab(renderer, textures)
       : await startScene(renderer, textures);
   } catch (error) {

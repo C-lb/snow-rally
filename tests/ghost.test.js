@@ -24,6 +24,7 @@ function fake({ fail = {} } = {}) {
   const items = new Map();
   return {
     items,
+    removeItem(key) { items.delete(key); },
     getItem(key) {
       if (fail.get) throw new Error('blocked');
       return items.get(key) ?? null;
@@ -172,6 +173,14 @@ describe('parseGhost', () => {
 });
 
 describe('storage', () => {
+  test('says whether anything can be saved, and leaves nothing behind by asking', () => {
+    const working = fake();
+    expect(createStorage(working).canSave).toBe(true);
+    expect(working.items.size).toBe(0);
+    expect(createStorage(fake({ fail: { set: true } })).canSave).toBe(false);
+    expect(createStorage(null).canSave).toBe(false);
+  });
+
   const slow = ghost({ time: 3 });
   const fast = ghost({ time: 2 });
 

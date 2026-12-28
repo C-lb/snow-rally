@@ -1,8 +1,8 @@
 // Keyboard and gamepad. Driving is polled with read(); everything else calls back
 // through onAction(name, fn).
 //
-// Actions: recover, restart, camera, pause, mute, hideUi, and effect, which passes
-// its key: '1' to '9', '0', '-' or '='.
+// Actions: recover, restart, camera, pause, mute, hideUi, confirm (the gamepad's A),
+// and effect, which passes its key: '1' to '9', '0', '-' or '='.
 
 import { STEP } from './loop.js';
 
@@ -19,7 +19,7 @@ const LETTERS = { r: 'recover', c: 'camera', m: 'mute', h: 'hideUi' };
 
 // Standard gamepad layout.
 const PAD = { handbrake: 0, brake: 6, throttle: 7 };
-const PAD_ACTIONS = { 2: 'camera', 3: 'recover', 8: 'restart', 9: 'pause' };
+const PAD_ACTIONS = { 0: 'confirm', 2: 'camera', 3: 'recover', 8: 'restart', 9: 'pause' };
 const DEADZONE = 0.12;
 const TRIGGER_DEADZONE = 0.05;
 
@@ -33,10 +33,12 @@ export function easeSteering(current, target) {
   return current + Math.max(-rate * STEP, Math.min(rate * STEP, target - current));
 }
 
-const typing = target => Boolean(target?.closest?.('input, textarea, select, [contenteditable]'));
+const typing = target => Boolean(target?.closest?.('input:not([type=radio]), textarea, select, [contenteditable]'));
+// Radio buttons need the arrows and space, and no other key.
+const radio = target => Boolean(target?.closest?.('input[type=radio]'));
 // A control's reading with its resting wobble removed, still reaching 1.
 const past = (value, deadzone) => Math.max(0, Math.min(1, (value - deadzone) / (1 - deadzone)));
-const pressable = target => Boolean(target?.closest?.('button, a[href]'));
+const pressable = target => Boolean(target?.closest?.('button, a[href], summary'));
 
 export function createInput() {
   const held = new Set();
@@ -59,6 +61,7 @@ export function createInput() {
 
   window.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return;
+    if (DRIVE[event.code] && radio(event.target)) return;
     if (event.code === 'Space' && pressable(event.target)) return;
     if (DRIVE[event.code]) {
       event.preventDefault();

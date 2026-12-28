@@ -1,0 +1,171 @@
+/* Colours, sizes and spacing. Nothing below this block names a colour of its own. */
+:root {
+  --sheet: rgb(17 25 35 / .95);
+  --control: #243243;
+  --control-hover: #2f4056;
+  --control-press: #1c2836;
+  --well: #0d141d;
+  --hairline: rgb(196 214 234 / .14);
+  --ink: #eef3f8;
+  --ink-2: #b3c0ce;
+  --ink-3: #8c9bab;
+  --accent: #f3b35c;
+  --accent-hover: #f8c47d;
+  --accent-press: #dd9d47;
+  --on-accent: #17120a;
+  --good: #86e0ab;
+  --bad: #ff9d8c;
+  --ice: #8fd0ff;
+  --shade: rgb(8 14 22 / .92);
+  --shade-soft: rgb(8 14 22 / .6);
+  --outline: 0 0 2px var(--shade), 0 1px 3px var(--shade), 0 0 12px var(--shade-soft);
+  --size: clamp(13px, min(.62vw + 4.6px, 1.35vh), 22px);
+  --font: system-ui, sans-serif;
+  --sheet-width: calc(var(--size) * 32);
+  --edge: calc(var(--size) * 1.8);
+  --radius: 10px;
+}
+
+#ui { position: fixed; inset: 0; font: 500 var(--size)/1.4 var(--font); color: var(--ink); pointer-events: none;
+  -webkit-font-smoothing: antialiased; }
+#ui[hidden], #ui [hidden] { display: none !important; }
+#ui * { box-sizing: border-box; }
+#ui .icon { width: 1.1em; height: 1.1em; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+/* Menu, pause and results are one sheet down the left side, with the stage in view beside it. */
+.sheet { position: absolute; inset: 0 auto 0 0; width: var(--sheet-width); display: flex; flex-direction: column;
+  background: var(--sheet); pointer-events: auto; }
+.sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1.5em 1.8em 1em;
+  display: flex; flex-direction: column; gap: 1.1em; scrollbar-width: thin; scrollbar-color: var(--control-hover) transparent; }
+.sheet-body > * { flex: none; min-width: 0; }
+.sheet-foot { display: flex; gap: .7em; padding: 1em 1.8em 1.5em; border-top: 1px solid var(--hairline); }
+.sheet-foot .primary { flex: 1; }
+.sheet h1 { margin: 0; font-size: 1.9em; line-height: 1.15; letter-spacing: -.02em; font-weight: 700; }
+.sheet p { margin: 0; }
+.sheet .fine { color: var(--ink-2); line-height: 1.5; }
+.sheet fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.sheet legend, .line label { padding: 0; margin-bottom: .45em; color: var(--ink-2); }
+
+.button { display: inline-flex; align-items: center; justify-content: center; gap: .55em; padding: .75em 1.5em;
+  border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--control); color: var(--ink);
+  font: inherit; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.button:hover { background: var(--control-hover); }
+.button:active { background: var(--control-press); }
+.button:disabled { color: var(--ink-3); background: none; cursor: default; }
+.button.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.button.primary:hover { background: var(--accent-hover); }
+.button.primary:active { background: var(--accent-press); }
+.button.small { padding: .5em 1em; }
+.actions { display: flex; flex-wrap: wrap; gap: .6em; }
+fieldset .actions { margin-top: .6em; }
+
+.sheet :is(button, summary, .field):focus-visible, .sheet label:has(:focus-visible), .sheet .row:has(input[type=radio]:focus-visible) {
+  outline: 2px solid var(--accent); outline-offset: 2px; }
+.sheet input[type=radio] { appearance: none; flex: none; width: 1.15em; height: 1.15em; margin: 0; border-radius: 50%;
+  border: 1.5px solid var(--ink-3); outline: none; cursor: inherit; }
+.sheet input[type=radio]:checked { border: .36em solid var(--accent); }
+.sheet input[type=radio]:disabled { border-color: var(--hairline); }
+
+.row { display: flex; align-items: center; gap: .8em; min-height: 2.3em; padding: .2em .8em; margin: 0 -.8em;
+  border-radius: var(--radius); cursor: pointer; }
+.row:hover { background: var(--control-press); }
+.row:has(:checked) { background: var(--control); }
+.row:has(:disabled), .row:has(:disabled) .row-end { color: var(--ink-3); background: none; cursor: default; }
+.row-end { margin-left: auto; flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.row.stage { min-height: 3em; }
+.row.stage > :nth-child(2) { flex: 0 1 12em; min-width: 0; }
+.row.stage .row-end { width: 4.6em; text-align: right; }
+.clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route { flex: 1; min-width: 0; height: 2.2em; fill: none; stroke: var(--ink-3); stroke-width: 1.6; stroke-linejoin: round; }
+.row:has(:checked) .route { stroke: var(--ink); }
+
+.line { display: flex; align-items: center; gap: .8em; }
+.line label { margin: 0; flex: 0 0 5em; }
+.line .field { flex: 1; }
+.field { min-width: 0; padding: .5em .8em; border: 1px solid var(--hairline); border-radius: var(--radius);
+  background: var(--well); color: var(--ink); font: inherit; }
+.field::placeholder { color: var(--ink-3); opacity: 1; }
+
+.segments { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius); background: var(--well); }
+.segment { flex: 1; padding: .45em .5em; border-radius: calc(var(--radius) - 2px); text-align: center; color: var(--ink-2); cursor: pointer; }
+.segment:hover { color: var(--ink); }
+.segment:has(:checked) { background: var(--control-hover); color: var(--ink); font-weight: 600; }
+.sheet .segment input { position: absolute; opacity: 0; pointer-events: none; }
+
+.notice { display: flex; gap: .7em; line-height: 1.5; }
+.notice:empty { display: none; }
+.notice .icon { margin-top: .2em; }
+.notice[data-tone=good] .icon { color: var(--good); }
+.notice[data-tone=bad] .icon { color: var(--bad); }
+.notice-text { min-width: 0; overflow-wrap: anywhere; }
+.notice-text .button { display: flex; margin-top: .6em; }
+
+.controls summary { width: max-content; color: var(--ink-2); cursor: pointer; border-radius: 4px; }
+.controls summary:hover { color: var(--ink); }
+.controls table { margin: .5em 0; }
+.controls p { color: var(--ink-2); }
+.sheet table { width: 100%; border-collapse: collapse; }
+.sheet th, .sheet td { padding: .35em 0; text-align: left; font-weight: 500; }
+.sheet thead th { color: var(--ink-2); }
+
+.toggle { display: flex; align-items: center; gap: .8em; width: calc(100% + 1.6em); margin: 0 -.8em; padding: .38em .8em; border: 0;
+  border-radius: var(--radius); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.toggle:hover { background: var(--control); }
+.toggle:active { background: var(--control-press); }
+.toggle[aria-pressed=false] { color: var(--ink-3); }
+.toggle[aria-pressed=false] .row-end { color: inherit; }
+.toggle[aria-pressed=true] .row-end { color: var(--ink); }
+.toggle kbd { flex: none; width: 1.1em; color: var(--ink-2); font: inherit; }
+
+.result-time { font-size: 3.4em; font-weight: 700; line-height: 1.1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.sheet .splits { table-layout: fixed; font-variant-numeric: tabular-nums; }
+.splits th:first-child { width: 22%; }
+.splits th:nth-child(2) { width: 24%; }
+.splits th + th, .splits td { text-align: right; }
+.splits thead th:last-child { padding-left: 1.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.splits tbody tr { border-top: 1px solid var(--hairline); }
+.splits tbody th, .splits tbody td { padding: .6em 0; }
+.splits td { font-weight: 600; }
+[data-standing=ahead] { color: var(--good); }
+[data-standing=behind] { color: var(--bad); }
+
+/* Driving. Text sits straight on the picture, with a dark edge that holds up over snow. */
+.hud { position: absolute; inset: var(--edge); text-shadow: var(--outline); font-variant-numeric: tabular-nums; }
+.hud > * { position: absolute; }
+.hud-small { font-size: 1.3em; font-weight: 600; }
+.hud-clock { top: 0; left: 0; max-width: 30%; }
+.hud-time { font-size: 3em; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
+.hud-split { margin-top: .5em; }
+.hud-delta { display: block; font-size: 2.4em; font-weight: 700; line-height: 1.2; -webkit-text-stroke: .14em var(--shade-soft); paint-order: stroke fill; }
+.hud-delta:empty { display: none; }
+.hud-against { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .2em .3em; margin: -.2em -.3em; }
+.hud-speed { right: 0; bottom: 0; text-align: right; line-height: 1; }
+.hud-speed-number { font-size: 5em; font-weight: 700; letter-spacing: -.03em; margin-right: .08em; }
+.hud-progress { top: 0; right: 0; width: calc(var(--size) * 19); text-align: right; }
+.hud-progress svg { display: block; width: 100%; margin-bottom: .6em; overflow: visible; }
+.hud-progress path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.hud-progress .casing { stroke: var(--shade-soft); stroke-width: 6; }
+.hud-progress .line { stroke: var(--ink); stroke-width: 2.2; }
+.hud-progress .ice { stroke: var(--ice); stroke-width: 2.8; }
+.hud-progress circle { stroke: var(--shade); stroke-width: 2; }
+.hud-progress .you { fill: var(--accent); }
+.hud-progress .rival { fill: var(--ink); r: 4px; }
+
+.hud-middle { top: 0; left: 50%; transform: translateX(-50%); width: 40%; text-align: center; }
+.pace { display: flex; justify-content: center; align-items: center; height: calc(var(--size) * 7); }
+.pace-sign { display: flex; align-items: center; }
+.pace-sign svg { width: calc(var(--size) * 7); overflow: visible; }
+.pace-sign .left { transform: scaleX(-1); }
+.pace-sign path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.pace-sign .casing { stroke: var(--shade-soft); stroke-width: 13; }
+.pace-sign .line { stroke: var(--ink); stroke-width: 7.5; }
+.pace-grade { font-size: 5.4em; font-weight: 800; line-height: 1; }
+.pace-sign.second { margin-left: 1.6em; opacity: .85; }
+.pace-sign.second svg { width: calc(var(--size) * 4.4); }
+.pace-sign.second .pace-grade { font-size: 3.3em; }
+.hud-count { font-size: 9em; font-weight: 800; line-height: 1; letter-spacing: -.03em; }
+.hud-message { margin-top: .6em; font-size: 1.7em; font-weight: 700; }
+
+.toast { position: absolute; left: var(--edge); bottom: var(--edge); font-size: 1.5em; font-weight: 600; text-shadow: var(--outline); }
+#ui:not([data-screen=drive]) .toast { left: calc(var(--sheet-width) + var(--edge)); }

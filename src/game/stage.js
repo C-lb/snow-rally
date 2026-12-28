@@ -30,7 +30,8 @@ const RUN_IN = 60;
 const NOTE_CURVATURE = 1 / 200; // gentler than this counts as straight
 
 export function normaliseCode(text) {
-  const clean = String(text).trim().toLowerCase().replace(/\s+/g, ' ');
+  // A broken half of a character would not survive in a link.
+  const clean = String(text).toWellFormed().trim().toLowerCase().replace(/\s+/g, ' ');
   // Cap by grapheme so an emoji is never cut in half.
   const chars = Array.from(new Intl.Segmenter().segment(clean), g => g.segment);
   return chars.slice(0, MAX_CODE).join('').trim() || 'pinewood';
