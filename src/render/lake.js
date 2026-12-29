@@ -240,6 +240,7 @@ export function buildLake(stage, terrain, materials, ground, sky) {
     // The shadow map is as it was, or would be drawn a second time for this camera.
     shadow.autoUpdate = shadow.needsUpdate = false;
     // The light already puts the sun on the ice, so its picture is taken out.
+    // The moon's stays: it is seen in the ice as well as glittering on it, which is intended.
     const glare = sky.glare.value;
     sky.glare.value = 4;
     // What a pass adds to every material, such as ambient occlusion read from the

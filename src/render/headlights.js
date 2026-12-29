@@ -22,7 +22,8 @@ const RAISED = 0.75;
 const SPILL = { power: 0.18, half: 9 };
 // And what of that finds its way behind the front, between walls.
 const INDOORS = { power: 0.14, half: 8 };
-const RED = vec3(1, 0.05, 0.02).mul(0.75);
+// Weak, and it fades fast: the car's shadow has little other light in it, and would fill with red.
+const RED = vec3(1, 0.05, 0.02).mul(0.24);
 const WARM = vec3(1, 0.72, 0.4).mul(9);
 
 const bell = x => exp(x.mul(x).negate());
@@ -59,7 +60,7 @@ export function createHeadlights() {
     },
     red(p) {
       const off = p.sub(tail).toVar();
-      return RED.mul(smoothstep(0.5, -0.4, off.dot(ahead))).div(off.dot(off).mul(0.55).add(1)).mul(power);
+      return RED.mul(smoothstep(0.5, -0.4, off.dot(ahead))).div(off.dot(off).mul(0.8).add(1)).mul(power);
     },
     warm(p) {
       const off = p.sub(gantry).toVar();
