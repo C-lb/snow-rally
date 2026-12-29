@@ -8,6 +8,14 @@ const sliding = slip => createState().wheels.map(wheel => ({ ...wheel, slip }));
 const mix = (car, more) => createMixer().mix(car, { throttle: 0, surface: 'snow', dt: DT, ...more });
 
 describe('engine', () => {
+  test('feels the bumps of the road at speed, and none in the air', () => {
+    const rough = (surface, more) => createMixer().mix(state({ speed: 25, ...more }), { throttle: 1, surface, dt: 1 / 60 }).engine.rough;
+    expect(rough('powder')).toBeGreaterThan(rough('snow'));
+    expect(rough('snow')).toBeGreaterThan(rough('ice'));
+    expect(rough('snow', { speed: 0 })).toBe(0);
+    expect(rough('snow', { wheels: state({}).wheels.map(w => ({ ...w, contact: false })) })).toBe(0);
+  });
+
   test('fires twice a turn, as four cylinders do', () => {
     expect(mix(state({ rpm: 900 })).engine.pitch).toBeCloseTo(30);
     expect(mix(state({ rpm: 6000 })).engine.pitch).toBeCloseTo(200);

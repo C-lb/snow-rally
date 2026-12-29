@@ -6,12 +6,13 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const REDLINE = 7400; // as in car.js
 const SHIFT = 0.12; // seconds off the power at a gear change
 
-// How loud the low, middle and high parts of the tyre noise are on each surface.
+// How loud the low, middle and high parts of the tyre noise are on each surface, and how
+// much its bumps are heard in the engine.
 const SURFACES = {
-  snow: { low: 0.6, mid: 0.8, high: 0.16 },
-  powder: { low: 1.4, mid: 0.4, high: 0.03 },
-  ice: { low: 0.1, mid: 0.3, high: 0.5 },
-  timber: { low: 1, mid: 0.5, high: 0.08 },
+  snow: { low: 0.6, mid: 0.8, high: 0.16, rough: 0.6 },
+  powder: { low: 1.4, mid: 0.4, high: 0.03, rough: 1 },
+  ice: { low: 0.1, mid: 0.3, high: 0.5, rough: 0.2 },
+  timber: { low: 1, mid: 0.5, high: 0.08, rough: 0.8 },
 };
 const PLANK = 0.2; // metres of bridge deck to a board
 const FASTEST = 35; // m/s at which rolling noise is loudest
@@ -19,7 +20,7 @@ const SLIDING = 6; // m/s of slip that is well into a slide
 
 // mix(state, {throttle, surface, dt}) returns every level from 0 to 1, and pitches in Hz:
 //
-//   engine  {pitch, gain, cutoff, load}   pitch is how often a cylinder fires
+//   engine  {pitch, gain, cutoff, load, rough}   pitch is how often a cylinder fires
 //   tyres   {low, mid, high, planks, plankPitch}
 //   wind    {gain, pitch}
 export function createMixer() {
@@ -39,7 +40,7 @@ export function createMixer() {
       contact += 1 / 4;
     }
     const tyres = rolling * contact + 0.7 * (1 - Math.exp(-slip / SLIDING));
-    const { low, mid, high } = SURFACES[surface];
+    const { low, mid, high, rough } = SURFACES[surface];
     const onDeck = surface === 'timber' ? contact * clamp01(state.speed / 15) : 0;
 
     return {
@@ -48,6 +49,7 @@ export function createMixer() {
         gain: lerp(0.45, 1, load) * lerp(0.9, 1, revs),
         cutoff: 420 + 750 * revs + 1500 * load * (0.3 + revs),
         load,
+        rough: rough * contact * clamp01(state.speed / 25),
       },
       tyres: { low: low * tyres, mid: mid * tyres, high: high * tyres, planks: onDeck, plankPitch: state.speed / PLANK },
       wind: { gain: clamp01(state.speed / 40) ** 2, pitch: 350 + 14 * state.speed },

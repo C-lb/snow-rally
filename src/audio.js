@@ -12,6 +12,7 @@ import { makeRng } from './game/rng.js';
 import { createKnocks, createMixer } from './game/soundMix.js';
 
 const LEVELS = { engine: 0.14, breath: 0.1, tyres: 0.3, planks: 0.5, wind: 0.24, knock: 0.5, beep: 0.12 };
+const JOLTS = 110; // brings so slow a part of the hiss up to about 1
 const GLIDE = 0.03; // seconds a level takes to get most of the way to a new value
 const FADE = 0.05;
 const FADED = 500; // ms, after which it is silent
@@ -20,7 +21,7 @@ const KNOCK_GAP = 0.15; // seconds between knocks, or a scrape along a fence wou
 // How strong each multiple of half the crank's speed is, as that is how often a four-stroke
 // engine repeats itself. The 4th is the cylinders firing. The odd ones make it uneven.
 const HARMONICS = {
-  1: 0.1, 2: 0.32, 3: 0.12, 4: 1, 5: 0.1, 6: 0.42, 7: 0.08, 8: 0.55, 9: 0.06, 10: 0.28, 12: 0.38, 14: 0.14, 16: 0.3, 20: 0.18, 24: 0.12,
+  1: 0.14, 2: 0.22, 3: 0.16, 4: 0.62, 5: 0.17, 6: 0.34, 7: 0.14, 8: 0.42, 9: 0.12, 10: 0.28, 11: 0.1, 12: 0.32, 14: 0.18, 16: 0.28, 20: 0.18, 24: 0.12,
 };
 
 // Builds the sound in any audio context, so that it can be rendered to a file as well as
@@ -57,7 +58,8 @@ export function createSoundGraph(context) {
 
   // Engine: two oscillators a touch apart, warmed by a soft clip.
   const engine = gainOf(0, master);
-  const rumble = filter('highpass', 65, 0.6, engine);
+  const effort = gainOf(1, engine);
+  const rumble = filter('highpass', 65, 0.6, effort);
   const muffler = filter('lowpass', 300, 0.4, rumble);
   const curve = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh(1.6 * (i / 512 - 1)));
   const warmth = new WaveShaperNode(context, { curve, oversample: '2x' });
@@ -73,14 +75,23 @@ export function createSoundGraph(context) {
     node.start();
     return node;
   });
-  // Never quite steady, or holding one speed would drone.
-  for (const [frequency, cents] of [[0.37, 9], [1.13, 6]]) {
+  // Never quite steady, or holding one speed would drone: its pitch, how hard it seems to
+  // work and how open it sounds all drift, and more so the rougher the road is.
+  const drift = (source, cents, level, open) => {
+    for (const [amount, params] of [[cents, pistons.map(p => p.detune)], [level, [effort.gain]], [open, [muffler.detune]]]) {
+      const depth = new GainNode(context, { gain: amount });
+      source.connect(depth);
+      for (const param of params) depth.connect(param);
+    }
+  };
+  for (const [frequency, ...depths] of [[0.37, 9, 0.07, 200], [1.13, 6, 0.06, 120], [0.21, 0, 0.1, 250]]) {
     const node = new OscillatorNode(context, { frequency });
-    const depth = new GainNode(context, { gain: cents });
-    node.connect(depth);
-    for (const piston of pistons) depth.connect(piston.detune);
+    drift(node, ...depths);
     node.start();
   }
+  const jolts = new GainNode(context, { gain: 0 }); // hiss with all but the slowest of it taken away
+  air.connect(new BiquadFilterNode(context, { type: 'lowpass', frequency: 7, Q: 0.5 })).connect(jolts);
+  drift(jolts, 14, 0.2, 350);
   // The breath of the intake, in puffs as the cylinders fire.
   const breath = gainOf(0, master);
   const puffs = gainOf(0.6, filter('bandpass', 900, 0.8, breath));
@@ -118,11 +129,12 @@ export function createSoundGraph(context) {
 
   // Everything from createMixer().
   function set(mix, time) {
-    const { pitch, gain, cutoff, load } = mix.engine;
+    const { pitch, gain, cutoff, load, rough } = mix.engine;
     for (const node of pistons) glide(node.frequency, pitch / 4, time);
     glide(firing.frequency, pitch, time);
     glide(muffler.frequency, cutoff, time);
     glide(engine.gain, gain * LEVELS.engine, time);
+    glide(jolts.gain, rough * JOLTS, time, 0.1);
     glide(breath.gain, gain * load * LEVELS.breath, time);
     for (const part of ['low', 'mid', 'high']) glide(tyres[part].gain, mix.tyres[part] * LEVELS.tyres, time, 0.05);
     glide(planks.gain, mix.tyres.planks * LEVELS.planks, time, 0.05);

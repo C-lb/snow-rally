@@ -375,12 +375,13 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const vapour = looks.w.equal(VAPOUR).toVar();
     // How far it is off the line from the camera to the car. Near that line it thins, so
     // that the car can be seen through it, and well to the side it swells into a plume.
+    // The exhaust always starts on that line and is slight, so it thins less.
     const line = body.sub(eye).toVar(), rel = p.sub(eye).toVar();
     const off = rel.sub(line.mul(rel.dot(line).div(line.dot(line).max(0.01)).clamp())).toVar();
     const clear = smoothstep(1.3, 3.3, off.xz.length()).mul(vapour.select(0, 1)).toVar();
     // It spreads fast and then slowly, thinning as it does.
     const size = looks.x.mul(lived.sqrt().mul(vapour.select(4, 3.2)).add(1)).mul(clear.mul(1.2).add(1)).toVar();
-    const sight = mix(0.02, 1, smoothstep(1, 2.8, vec3(off.x, off.y.mul(off.y.lessThan(0).select(2.2, 1)), off.z).length().sub(size.mul(looks.z).mul(1.4)))).toVar();
+    const sight = mix(vapour.select(0.5, 0.02), 1, smoothstep(1, 2.8, vec3(off.x, off.y.mul(off.y.lessThan(0).select(2.2, 1)), off.z).length().sub(size.mul(looks.z).mul(1.4)))).toVar();
     const view = varying(vec4(0)).toVarying('vPuff'), spot = varying(vec2(0)).toVarying('vPuffUv');
     const vertex = Fn(() => {
       const out = HIDDEN.toVar();
