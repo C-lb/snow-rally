@@ -65,6 +65,9 @@ export function toggle(label, flip, key = null) {
 // Text for a name from outside, kept from reordering what stands next to it.
 export const named = text => element('bdi', {}, text);
 
+// For when saving a ghost took the place of others. See storage.js.
+export const CLEARED = 'Friends\' ghosts from other stages were removed to make room.';
+
 const TONES = { good: 'check', bad: 'alert' };
 
 // A line that says how something went, and is read out when it changes:

@@ -14,7 +14,8 @@
 //   rival, result  a ghost or null; and {ghost, saved, previous} for a finished run
 //   throttle, surface    for the sound
 //   restart(), recover(), cycleCamera()
-//   importGhost(ghost)   keeps it for its stage, and says whether it will outlast the page
+//   importGhost(ghost, picked)   keeps it for its stage, and says how that went, as
+//                  saveImport() in storage.js does. `picked` is the stage picked on the menu.
 //   visit(code, start)   loads another stage, to race at once or to its menu
 //   racing         whether the page was loaded by visit() to race at once
 

@@ -22,7 +22,7 @@ import { createMaterials, materialFlags } from './render/materials.js';
 import { createMenuCamera } from './render/menuCamera.js';
 import { createParticles } from './render/particles.js';
 import { createPost } from './render/post.js';
-import { createRenderer } from './render/renderer.js';
+import { createFit, createRenderer } from './render/renderer.js';
 import { buildScatter, settle, treeOutlines } from './render/scatter.js';
 import { createSky } from './render/sky.js';
 import { applySoftShadow, followShadow, turnShadow } from './render/softShadow.js';
@@ -35,7 +35,8 @@ import { createInterface } from './ui/interface.js';
 import { stageName } from './ui/menu.js';
 
 const BROWSERS = 'This game needs WebGPU. It works in current Chrome or Edge on Windows, macOS, '
-  + 'ChromeOS and Android, in Safari 26 or later, and in Firefox 141 or later on Windows.';
+  + 'ChromeOS and Android, in Safari 26 or later, and in Firefox 141 or later on Windows. '
+  + 'You also need a keyboard or a gamepad, as there are no touch controls.';
 
 const canvas = document.querySelector('#view');
 const panel = document.querySelector('#panel');
@@ -62,24 +63,6 @@ function showMessage(title, text, button) {
 
 const FLY_SPEED = 30; // m/s
 const SHADOW_LEAD = 50; // metres
-
-// Returns a function that puts the canvas and camera at the window's size. `ratio` is
-// how many pixels to draw for each of the page's. Call it just before drawing: a new
-// canvas is black until something is drawn on it. It returns whether anything changed,
-// and going by the last call's values means a move to another display counts too.
-function createFit(renderer, camera) {
-  let last = '';
-  return ratio => {
-    const { innerWidth: width, innerHeight: height } = window, now = [width, height, ratio].join();
-    if (now === last || !width || !height) return false;
-    last = now;
-    renderer.setPixelRatio(ratio);
-    renderer.setSize(width, height);
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    return true;
-  };
-}
 
 const stopped = () => showMessage('The game stopped', 'Something went wrong. Reload to carry on.', 'Reload');
 
@@ -234,7 +217,7 @@ async function startScene(renderer, textures) {
       view.cycle();
       post.cut();
     },
-    importGhost: ghost => storage.saveImport(ghost) === 'saved',
+    importGhost: (ghost, picked) => storage.saveImport(ghost, [stage.code, picked]),
   };
   ui = createInterface(uiRoot, game);
   const menuView = createMenuCamera(terrain, camera);
@@ -288,7 +271,7 @@ async function startScene(renderer, textures) {
     if (!parsed.ok) return parsed;
     const { code } = parsed.ghost;
     if (code !== stage.code) return { ok: false, code, error: `This ghost is for the stage "${code}".` };
-    const saved = game.importGhost(parsed.ghost);
+    const saved = ['saved', 'cleared'].includes(game.importGhost(parsed.ghost));
     storage.settings.rival = 'import';
     ui.begin();
     return { ok: true, code, saved };

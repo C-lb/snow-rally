@@ -12,7 +12,7 @@ import { readGhostFile } from '../game/ghostFile.js';
 import { createRouteMap } from '../game/routeMap.js';
 import { createStage, normaliseCode, PRESETS } from '../game/stage.js';
 import { createControls } from './controls.js';
-import { button, createNotice, element, named, newId, svg, toggle } from './dom.js';
+import { button, CLEARED, createNotice, element, named, newId, svg, toggle } from './dom.js';
 import { exportGhost } from './exportGhost.js';
 
 const MAP = { width: 150, height: 32, margin: 2 };
@@ -25,11 +25,13 @@ export const stageName = code => PRESETS.find(preset => preset.code === code)?.n
 export function createMenu(game, { go }) {
   const { storage, effects } = game;
   const { settings } = storage;
-  const notice = createNotice();
+  const notice = createNotice(), codeNotice = createNotice();
+  codeNotice.node.id = newId();
 
   // Stages: three with names, and one whose code is typed.
   const code = element('input', {
     type: 'text', class: 'field', 'aria-label': 'Stage code', placeholder: 'Stage code', autocomplete: 'off', spellcheck: 'false',
+    'aria-describedby': codeNotice.node.id,
   });
   const rows = [...PRESETS.map(({ name, code }) => ({ value: code, label: name })), { value: TYPED, label: code }].map(({ value, label }) => {
     const radio = element('input', { type: 'radio', name: 'stage', value });
@@ -102,11 +104,15 @@ export function createMenu(game, { go }) {
     if (!result.ok) return notice.say('bad', result.error);
     const { ghost } = result;
     const here = ghost.code === game.stage.code;
-    const saved = game.importGhost(ghost);
+    const outcome = game.importGhost(ghost, picked());
+    const saved = outcome === 'saved' || outcome === 'cleared';
+    const cleared = outcome === 'cleared' ? ` ${CLEARED}` : '';
+    const why = outcome === 'full' ? 'Storage is full' : 'Your browser would not save it';
     const stage = named(stageName(ghost.code));
+    showRivals(); // the one shown may have made room
     if (!saved && !here) {
       // Loading the stage is a new page, and the ghost can't come along.
-      notice.say('bad', 'This ghost is for ', stage, '. Your browser would not save it, so it will be gone once that stage loads. '
+      notice.say('bad', 'This ghost is for ', stage, `. ${why}, so it will be gone once that stage loads. `
         + 'Load the stage first, then import the file again.',
       button('Load the stage', () => game.visit(ghost.code), { kind: 'small' }));
       return;
@@ -116,13 +122,13 @@ export function createMenu(game, { go }) {
       go(ghost.code);
     };
     if (ghost.code !== picked()) {
-      notice.say('good', 'This ghost is for another stage, ', stage, '. ', named(ghost.name), ` drove it in ${total(ghost)}.`,
+      notice.say('good', 'This ghost is for another stage, ', stage, '. ', named(ghost.name), ` drove it in ${total(ghost)}.${cleared}`,
         button('Race it there', race, { kind: 'small' }));
       return;
     }
     settings.rival = 'import';
     showRivals();
-    const kept = saved ? '' : ' Your browser would not save it, so it is here only until you close or reload this page.';
+    const kept = saved ? cleared : ` ${why}, so it is here only until you close or reload this page.${outcome === 'full' ? ' Keep the file to import it again.' : ''}`;
     notice.say(saved ? 'good' : 'bad', 'You are racing ', named(ghost.name), `, ${total(ghost)}.${kept}`);
   }
 
@@ -152,13 +158,15 @@ export function createMenu(game, { go }) {
       event.preventDefault();
       const stageCode = picked();
       if (stageCode) return go(stageCode);
-      notice.say('bad', 'Type a stage code of 1 to 24 characters, or pick a named stage.');
+      codeNotice.say('bad', 'Type a stage code of 1 to 24 characters, or pick a named stage.');
+      code.setAttribute('aria-invalid', 'true');
       code.focus();
+      codeNotice.node.scrollIntoView({ block: 'nearest' });
     },
   },
   element('div', { class: 'sheet-body' },
     heading,
-    group('Stage', ...rows.map(row => row.node)),
+    group('Stage', ...rows.map(row => row.node), codeNotice.node),
     element('div', { class: 'line' }, element('label', { for: name.id }, 'Driver'), name),
     group('Rival', ...rivals.map(rival => rival.node),
       element('div', { class: 'actions' }, button('Import ghost', () => file.click(), { iconName: 'import', kind: 'small' }), exportBest, file)),
@@ -171,8 +179,13 @@ export function createMenu(game, { go }) {
   element('div', { class: 'sheet-foot' }, start));
 
   // What follows from picking another stage.
-  const pick = () => {
+  const clearNotices = () => {
     notice.clear();
+    codeNotice.clear();
+    code.removeAttribute('aria-invalid');
+  };
+  const pick = () => {
+    clearNotices();
     showRivals();
   };
   for (const { radio } of rows) radio.addEventListener('change', pick);
@@ -205,7 +218,7 @@ export function createMenu(game, { go }) {
   return {
     element: node, main: start,
     refresh() {
-      notice.clear();
+      clearNotices();
       name.value = settings.name;
       sunset.show(settings.sunset);
       for (const { value, radio } of quality) radio.checked = value === effects.preset;

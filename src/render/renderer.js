@@ -27,3 +27,22 @@ export async function createRenderer(canvas) {
 
   return { ok: true, renderer };
 }
+
+// Returns a function that puts the canvas and camera at the window's size. `ratio` is
+// how many pixels to draw for each of the page's. Call it just before drawing: a new
+// canvas is black until something is drawn on it. It returns whether anything changed,
+// and going by the last call's values means a move to another display counts too.
+export function createFit(renderer, camera) {
+  let last = '';
+  return ratio => {
+    const { innerWidth: width, innerHeight: height } = window, now = [width, height, ratio].join();
+    // A picture has whole pixels, and WebGPU refuses one with none.
+    if (now === last || Math.min(width, height) * ratio < 1) return false;
+    last = now;
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(width, height);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    return true;
+  };
+}

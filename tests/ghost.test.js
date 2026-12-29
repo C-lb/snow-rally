@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { createCar } from '../src/game/car.js';
 import { createColliders } from '../src/game/colliders.js';
-import { cleanName, createRecorder, parseGhost, sampleGhost } from '../src/game/ghost.js';
+import { cleanName, createRecorder, parseGhost, sampleGhost, tooLong } from '../src/game/ghost.js';
 import { createRace, START_S } from '../src/game/race.js';
 import { createStage, normaliseCode } from '../src/game/stage.js';
 import { createStorage } from '../src/game/storage.js';
@@ -19,11 +19,14 @@ function ghost({ time = 2, penalty = 0, code = 'pinewood', name = 'Ann' } = {}) 
   return recorder.finish({ code, name, time, penalty, sectors: [total / 4, total / 2, total * 0.75, total] });
 }
 
-// A localStorage with switches to make it fail.
-function fake({ fail = {} } = {}) {
+// A localStorage with switches to make it fail, and room for so many characters.
+function fake({ fail = {}, room = Infinity } = {}) {
   const items = new Map();
+  const used = () => [...items].reduce((sum, [key, value]) => sum + key.length + value.length, 0);
   return {
     items,
+    get length() { return items.size; },
+    key(i) { return [...items.keys()][i] ?? null; },
     removeItem(key) { items.delete(key); },
     getItem(key) {
       if (fail.get) throw new Error('blocked');
@@ -31,6 +34,8 @@ function fake({ fail = {} } = {}) {
     },
     setItem(key, value) {
       if (fail.set) throw new Error('full');
+      const before = items.get(key)?.length ?? -key.length;
+      if (used() - before + String(value).length > room) throw new DOMException('no room', 'QuotaExceededError');
       items.set(key, String(value));
     },
   };
@@ -385,6 +390,109 @@ describe('storage', () => {
     settings.quality = 'ultra';
     expect(settings.quality).toBe('high');
   });
+
+  describe('with no room left', () => {
+    const on = (code, more) => ghost({ code, ...more });
+    const size = (key, of) => `snow-rally:${key}`.length + JSON.stringify(of).length;
+    const a = on('stage a'), b = on('stage b'), c = on('stage c'), d = on('stage d');
+    const each = size('import:stage a', a);
+    const keys = backend => [...backend.items.keys()].map(key => key.replace('snow-rally:', '')).sort();
+    // A storage that already holds these, with `spare` characters free.
+    function filled(spare, { bests = [], imports = [], settings = {} }) {
+      const backend = fake();
+      const first = createStorage(backend);
+      Object.assign(first.settings, { name: 'Ann', ...settings });
+      for (const g of bests) first.saveBest(g);
+      for (const g of imports) first.saveImport(g);
+      const used = [...backend.items].reduce((sum, [key, value]) => sum + key.length + value.length, 0);
+      const full = fake({ room: used + spare });
+      for (const [key, value] of backend.items) full.items.set(key, value);
+      return { backend: full, storage: createStorage(full) };
+    }
+
+    test('a new best takes the place of imports for other stages, and only as many as it needs', () => {
+      const { backend, storage } = filled(0, { imports: [a, b, c] });
+      expect(storage.saveBest(d)).toBe('cleared');
+      expect(keys(backend)).toEqual(['best:stage d', 'import:stage b', 'import:stage c', 'settings']);
+      expect(createStorage(backend).getBest('stage d')).toEqual(d);
+      expect(storage.getImport('stage a')).toBeNull();
+    });
+
+    test('so does an import, and more than one goes if it must', () => {
+      const { backend, storage } = filled(0, { imports: [a, b, c] });
+      expect(storage.saveImport(on('stage d', { time: 3 }))).toBe('cleared');
+      expect(keys(backend)).toEqual(['import:stage c', 'import:stage d', 'settings']);
+    });
+
+    test('nothing goes while there is room', () => {
+      const { backend, storage } = filled(each, { imports: [a, b] });
+      expect(storage.saveBest(d)).toBe('saved');
+      expect(keys(backend)).toHaveLength(4);
+    });
+
+    test('best times and the import for the same stage stay, and it says that storage is full', () => {
+      const own = on('stage d', { name: 'Bo' });
+      const { backend, storage } = filled(0, { bests: [a, b], imports: [own] });
+      const before = new Map(backend.items);
+      expect(storage.saveBest(d)).toBe('full');
+      expect(backend.items).toEqual(before);
+      expect(storage.getBest('stage d')).toEqual(d); // until the page is closed
+    });
+
+    test('imports are not lost for a save that would not fit even so', () => {
+      const { backend, storage } = filled(0, { bests: [a], imports: [b, c] });
+      const before = new Map(backend.items);
+      expect(storage.saveBest(on('stage d', { time: 60 }))).toBe('full');
+      expect(backend.items).toEqual(before);
+    });
+
+    test('the import now picked as rival stays', () => {
+      const racing = filled(0, { imports: [a, b], settings: { rival: 'import' } });
+      expect(racing.storage.saveImport(d, ['stage a'])).toBe('cleared');
+      expect(keys(racing.backend)).toEqual(['import:stage a', 'import:stage d', 'settings']);
+      // but one that is not being raced against may go
+      const idle = filled(0, { imports: [a, b], settings: { rival: 'best' } });
+      expect(idle.storage.saveImport(d, ['stage a'])).toBe('cleared');
+      expect(keys(idle.backend)).toEqual(['import:stage b', 'import:stage d', 'settings']);
+    });
+
+    test('what other pages keep on the same site is left alone', () => {
+      const { backend, storage } = filled(0, { imports: [a] });
+      backend.items.set('import:other', 'x');
+      storage.saveBest(d);
+      expect(backend.items.get('import:other')).toBe('x');
+    });
+
+    test('a browser that refuses for another reason loses no imports', () => {
+      const fail = {}, backend = fake({ fail });
+      const storage = createStorage(backend);
+      storage.saveImport(a);
+      fail.set = true;
+      expect(storage.saveBest(d)).toBe('failed');
+      expect(storage.getImport('stage a')).toEqual(a);
+    });
+  });
+
+  test('two open pages keep each other\'s settings', () => {
+    const backend = fake();
+    const one = createStorage(backend).settings, two = createStorage(backend).settings;
+    one.name = 'Ann';
+    two.quality = 'high';
+    one.muted = true;
+    expect({ ...createStorage(backend).settings }).toEqual({ name: 'Ann', quality: 'high', muted: true, rival: 'best', sunset: true });
+    expect(one.quality).toBe('medium'); // a page open already stays as it is
+    backend.items.clear(); // as clearing the site's data does
+    one.muted = false;
+    expect(createStorage(backend).settings.name).toBe('Ann');
+  });
+});
+
+test('a run is too long to keep once an hour is up, in driving or in penalties', () => {
+  for (const [run, long] of [[{}, false], [{ time: 3600 }, false], [{ time: 3601 }, true], [{ penalty: 3600 }, false], [{ penalty: 3603 }, true]]) {
+    const made = ghost(run);
+    expect(tooLong(made)).toBe(long);
+    expect(parseGhost(JSON.stringify(made)).ok).toBe(!long);
+  }
 });
 
 test('a scripted run finishes, saves, reloads and replays within 5cm', () => {

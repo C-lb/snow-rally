@@ -82,6 +82,9 @@ export function sampleGhost({ samples, time: end }, time) {
   };
 }
 
+// Whether a run took longer than parseGhost allows, so that it can't be saved or sent.
+export const tooLong = ({ time, penalty }) => Math.max(time, penalty) > TIME_MAX;
+
 const number = (value, min, max) => typeof value === 'number' && value >= min && value <= max; // false for NaN
 
 // The text of a ghost file, which may be anything at all. Returns
