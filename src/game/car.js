@@ -15,11 +15,16 @@ export const BODY = [{ along: 1.15, radius: 0.88 }, { along: 0, radius: 0.88 }, 
 const GRAVITY = 9.81;
 
 // Tyres.
-const GRIP = { snow: 0.62, powder: 0.45, ice: 0.28, timber: 0.8 };
+const GRIP = { snow: 0.7, powder: 0.5, ice: 0.32, timber: 0.85 };
 const TYRE_STIFFNESS = 8;
 const HANDBRAKE_GRIP = 0.35; // rear sideways grip left under the handbrake
 const HANDBRAKE_DRAG = 0.45; // share of rear grip it brakes with
-const GRIP_SHARING = 0.88; // how much of the sideways grip full power or braking uses up
+const GRIP_SHARING = 0.65; // how much of the sideways grip full power or braking uses up
+// Snow piles up against a car that is going sideways and pushes it back, in m/s². That
+// is what carries a slide round a hairpin. It starts at the first angle and is all there
+// at the second.
+const PILE = { snow: 3.2, powder: 2.5, ice: 1, timber: 0 };
+const PILE_FROM = 0.15, PILE_FULL = 0.5; // radians
 
 // Engine, brakes and drag.
 const PEAK_DRIVE = 9;
@@ -191,14 +196,15 @@ export function createCar(terrain, colliders) {
     // What each axle stands on.
     const axles = [0, 2].map(i => {
       const N = load[i] + load[i + 1];
-      let mu = 0, powder = 0;
+      let mu = 0, powder = 0, pile = 0;
       for (const k of [i, i + 1]) {
         const surface = terrain.surface(state.wheels[k].x, state.wheels[k].z);
         const share = N > 0 ? load[k] / N : 0.5;
         mu += GRIP[surface] * share;
+        pile += PILE[surface] * load[k] / GRAVITY;
         if (surface === 'powder') powder += load[k] / GRAVITY;
       }
-      return { N, limit: mu * N, powder };
+      return { N, limit: mu * N, powder, pile };
     });
     const [front, rear] = axles;
     const grounded = front.N + rear.N > 0;
@@ -246,9 +252,12 @@ export function createCar(terrain, colliders) {
     const swing = r * slide > 0 ? lerp(SWING_DAMPING, DRIFT_SWING, holding) * r : 0;
     const assist = (1 - handbrake) * (pullIn - swing);
 
+    const piled = -Math.sign(slide) * (front.pile + rear.pile)
+      * smooth((Math.abs(slide) - PILE_FROM) / (PILE_FULL - PILE_FROM));
+
     const dynamic = {
       along: fxFront * Math.cos(delta) - fyFront * Math.sin(delta) + fxRear,
-      side: fyFront * Math.cos(delta) + fxFront * Math.sin(delta) + fyRear,
+      side: fyFront * Math.cos(delta) + fxFront * Math.sin(delta) + fyRear + piled,
       yaw: ((fyFront * Math.cos(delta) + fxFront * Math.sin(delta)) * AXLE.front - fyRear * AXLE.rear) / YAW_INERTIA
         - YAW_DAMPING * (1 - 0.7 * handbrake) * r + (grounded ? assist : 0),
     };

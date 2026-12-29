@@ -57,6 +57,12 @@ test('same code, same stage', () => expect(createStage('abc')).toEqual(createSta
 test('case and spaces ignored', () => expect(normaliseCode('  Long Lake ')).toBe('long lake'));
 test('different codes differ', () => expect(createStage('a').points[400]).not.toEqual(createStage('b').points[400]));
 
+test('an accented code is the same stage however the accents were typed', () => {
+  expect(normaliseCode('cafe\u0301')).toBe('caf\u00e9');
+  expect(createStage('NOE\u0308L')).toEqual(createStage('no\u00ebl'));
+  expect(normaliseCode('e\u0301'.repeat(30))).toBe('\u00e9'.repeat(24));
+});
+
 test('codes are collapsed, capped and defaulted', () => {
   expect(normaliseCode(' Long \t\n  LAKE ')).toBe('long lake');
   expect(normaliseCode('x'.repeat(30))).toBe('x'.repeat(24));
@@ -111,6 +117,27 @@ test.each(codes)('%s: gradient stays under 12%', code => {
   const s = createStage(code);
   expect(maxGradient(s)).toBeLessThanOrEqual(0.12);
   expect(maxGradient(s)).toBeGreaterThan(0.02); // not a billiard table
+});
+
+test('crests stand on open road, away from what must be level', () => {
+  let count = 0;
+  for (const code of [...codes, ...randomCodes]) {
+    const { points, crests, features } = createStage(code);
+    count += crests.length;
+    for (const s of crests) {
+      const at = d => points[(s + d) / 2];
+      // Up one side and down the other, about as high after as before.
+      expect((at(-6).y - at(-14).y) / 8, `${code} ${s}`).toBeGreaterThan(0.055);
+      expect((at(6).y - at(14).y) / 8, `${code} ${s}`).toBeGreaterThan(0.055);
+      expect(at(0).y - at(-26).y).toBeGreaterThan(0.9);
+      // Nothing to steer round until the car has landed and settled.
+      for (let d = -30; d <= 60; d += 2) expect(Math.abs(at(d).curvature)).toBeLessThan(1 / 140);
+      for (const [from, to] of Object.values(features)) expect(s + 26 < from || s - 26 > to).toBe(true);
+    }
+    crests.slice(1).forEach((s, i) => expect(s - crests[i]).toBeGreaterThanOrEqual(120));
+  }
+  expect(count / 206).toBeGreaterThan(1);
+  for (const { code } of PRESETS) expect(createStage(code).crests.length, code).toBeGreaterThanOrEqual(2);
 });
 
 test.each(codes)('%s: notes are in order and every bend tighter than 60m radius has one', code => {

@@ -27,11 +27,17 @@ const LAKE = [0.45 * LENGTH, 0.58 * LENGTH];
 const BRIDGE = [0.75 * LENGTH - 20, 0.75 * LENGTH + 20];
 const HAMLET = [LENGTH - 170, LENGTH - 70];
 const RUN_IN = 60;
+// Crests: short humps on open road that a quick car leaves the ground over. Each climbs
+// at `gradient`, tips over within `top` metres either side of its middle, and reaches `half`.
+const CREST = { gradient: 0.072, top: 4, half: 26, ease: 10, apart: 180, most: 5 };
+// Metres of road clear of bends tighter than a curvature, from the first to the second.
+const CREST_ROOM = [[-30, 60, 1 / 140], [60, 110, 1 / 60]];
 const NOTE_CURVATURE = 1 / 200; // gentler than this counts as straight
 
 export function normaliseCode(text) {
   // A broken half of a character would not survive in a link.
-  const clean = String(text).toWellFormed().trim().toLowerCase().replace(/\s+/g, ' ');
+  // Accents typed as separate characters are joined on, as they look the same.
+  const clean = String(text).toWellFormed().normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
   // Cap by grapheme so an emoji is never cut in half.
   const chars = Array.from(new Intl.Segmenter().segment(clean), g => g.segment);
   return chars.slice(0, MAX_CODE).join('').trim() || 'pinewood';
@@ -150,16 +156,43 @@ function trace(bends) {
   return points;
 }
 
+// Where the crests go, as distances down the road: wherever there is room, seeded.
+function placeCrests(points, rng) {
+  const level = [LAKE, BRIDGE].map(([from, to]) => [from - 80, to + 80]);
+  const taken = [[0, 100], ...level, [HAMLET[0], LENGTH]];
+  const fits = s => taken.every(([from, to]) => s + CREST.half < from || s - CREST.half > to)
+    && CREST_ROOM.every(([from, to, curvature]) => points.slice((s + from) / STEP, (s + to) / STEP + 1)
+      .every(p => Math.abs(p.curvature) < curvature));
+  const crests = [];
+  for (let s = 100; s < LENGTH && crests.length < CREST.most; s += STEP) {
+    if (s - (crests.at(-1) ?? -Infinity) < CREST.apart || !fits(s)) continue;
+    // Somewhere within the open stretch, and not always at its start.
+    let at = s;
+    for (let on = 2 * Math.round(rng() * 20); on > 0 && fits(at + STEP); on -= STEP) at += STEP;
+    crests.push(at);
+    s = at;
+  }
+  return crests;
+}
+
 // Rolling hills from a noise gradient, so the slope limit holds by construction.
-// The gradient fades to nothing at the lake and bridge, which leaves them level.
-function addHeight(points, seed) {
+// The gradient fades to nothing at the lake and bridge, which leaves them level, and
+// gives way to a crest's own.
+function addHeight(points, seed, crests) {
   const level = s => Math.min(...[LAKE, BRIDGE].map(
     ([s0, s1]) => smooth(Math.max(0, Math.min(1, Math.max(s0 - s, s - s1) / 80)))));
   let y = 0;
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1].s, b = points[i].s;
     // Zero if either end of the step is in a level zone.
-    const gradient = 0.1 * noise2((a + b) / 2 / 240, 0.5, seed) * Math.min(level(a), level(b));
+    const s = (a + b) / 2;
+    let gradient = 0.1 * noise2(s / 240, 0.5, seed) * Math.min(level(a), level(b));
+    const crest = crests.find(at => Math.abs(s - at) < CREST.half);
+    if (crest !== undefined) {
+      const share = smooth(Math.min(1, (CREST.half - Math.abs(s - crest)) / CREST.ease));
+      const tip = Math.max(-1, Math.min(1, (crest - s) / CREST.top));
+      gradient += (CREST.gradient * tip - gradient) * share;
+    }
     y += gradient * STEP;
     points[i].y = y;
   }
@@ -195,12 +228,14 @@ export function createStage(code) {
   const rng = makeRng(name);
   const heightSeed = Math.floor(rng() * 4294967296);
   const points = trace(planBends(rng));
-  addHeight(points, heightSeed);
+  const crests = placeCrests(points, makeRng(`crests:${name}`));
+  addHeight(points, heightSeed, crests);
   return {
     code: name,
     length: LENGTH,
     points,
     features: { lake: [...LAKE], bridge: [...BRIDGE], hamlet: [...HAMLET] },
+    crests,
     notes: paceNotes(points),
   };
 }

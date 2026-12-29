@@ -120,6 +120,34 @@ describe('on flat ground', () => {
     expect(catchSlide(car, 0)).toBeLessThan(2.5);
   });
 
+  // How far the direction of travel swings round in 2.5s, sliding on full throttle with taps of steer.
+  const swing = (surface, speed) => {
+    const car = make(stub(surface));
+    launch(car, speed);
+    startSlide(car, -1);
+    let turned = 0, last = Math.atan2(car.state.vx, car.state.vz);
+    run(car, 2.5, keyboard(s => ({ throttle: 1, steer: -s.slip < 0.6 ? -1 : 0 })), s => {
+      const now = Math.atan2(s.vx, s.vz);
+      turned += Math.atan2(Math.sin(now - last), Math.cos(now - last));
+      last = now;
+    });
+    return turned;
+  };
+  test('a held slide on snow carries the car round a hairpin', () => {
+    expect(swing('snow', 14)).toBeGreaterThan(1.45);
+    expect(swing('ice', 14)).toBeLessThan(swing('snow', 14) * 0.6); // nothing to dig into there
+  });
+
+  test('full throttle leaves the tyres most of their cornering', () => {
+    const car = make();
+    launch(car, 16);
+    run(car, 1, input({ throttle: 1, steer: -1 }));
+    const from = Math.atan2(car.state.vx, car.state.vz);
+    run(car, 0.5, input({ throttle: 1, steer: -1 }));
+    const turn = (Math.atan2(car.state.vx, car.state.vz) - from) / 0.5;
+    expect(turn * car.state.speed).toBeGreaterThan(5); // m/s²
+  });
+
   test.each(['snow', 'ice'])('on %s a slide ends by itself once the steering is let go, even on full throttle', surface => {
     const car = make(stub(surface));
     launch(car, 18);
