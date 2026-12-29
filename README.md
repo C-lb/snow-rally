@@ -5,6 +5,7 @@ A rally game that runs in the browser. You drive one snowy stage at a time again
 ## What you need
 
 - A browser with WebGPU: current Chrome or Edge on Windows, macOS, ChromeOS and Android, Safari 26 or later, or Firefox 141 or later on Windows. It has mostly been tested in Chrome on a Mac.
+- A keyboard or a gamepad. There are no touch controls, so a phone or tablet needs one connected.
 - A reasonably recent graphics card. Laptops with built-in graphics should use the Low or Medium quality setting.
 - Node.js 22.12 or later, to run it from this folder or to build it.
 
