@@ -10,6 +10,7 @@ import {
   MeshSSSNodeMaterial,
   MeshStandardNodeMaterial,
   ClampToEdgeWrapping,
+  Color,
   DataTexture,
   DoubleSide,
   EqualDepth,
@@ -25,6 +26,7 @@ import {
   positionView, positionViewDirection, positionWorld, reference, referenceAttribute, screenCoordinate, sign, sin, smoothstep,
   step, texture, uint, uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
+import { createHeadlights } from './headlights.js';
 import { shadowEdge } from './softShadow.js';
 import { hashCell, hashPair } from './tslNoise.js';
 import { TILE } from './textures.js';
@@ -143,15 +145,17 @@ export function facing(tile, { axes = 1, tall = 1, p = positionWorld, normal = n
 
 // The texture from treeShade.js as nodes, empty until bake() is called.
 function createGroundLight(sun) {
-  const blank = Object.assign(new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1), { needsUpdate: true });
+  const blank = Object.assign(new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1), { needsUpdate: true });
   const map = texture(blank);
   const corner = uniform(new Vector2()), size = uniform(new Vector2(1, 1));
   const read = xz => map.sample(xz.sub(corner).div(size));
   return {
     read,
+    // How dark the shadow of the trees is, of the light that is out: the sun or the moon.
+    shadow: here => mix(here.r, here.a, sun.moonlit),
     // Trees and lamps as bakeTreeShade takes them.
-    bake(trees, lamps) {
-      const { data, width, height, x0, z0, texel } = bakeTreeShade(trees, lamps, sun.direction.value);
+    bake(trees, lamps, moon) {
+      const { data, width, height, x0, z0, texel } = bakeTreeShade(trees, lamps, sun.direction.value, moon);
       const baked = new DataTexture(data, width, height);
       Object.assign(baked, {
         name: 'ground light', magFilter: LinearFilter, minFilter: LinearMipmapLinearFilter, generateMipmaps: true,
@@ -170,7 +174,7 @@ function createGroundLight(sun) {
 const LAMPLIGHT = vec3(1, 0.5, 0.17).mul(1.5);
 function underTrees(material, light) {
   const here = light.read(positionWorld.xz).toVar();
-  material.distantShadeNode = here.r.oneMinus();
+  material.distantShadeNode = light.shadow(here).oneMinus();
   material.aoNode = (material.aoNode ?? float(1)).mul(mix(1, here.g.mul(0.62).oneMinus(), flag.ao));
   material.emissiveNode = LAMPLIGHT.mul(here.b).mul(here.b);
   return material;
@@ -180,7 +184,8 @@ function underTrees(material, light) {
 
 // Snow scatters light sideways under its surface. On top of three's lighting this
 // adds wrapNode, which carries light past the edge of the sunlit side, and
-// glintNode, the brightness of ice facets that catch the sun.
+// glintNode, the brightness of ice facets that catch the sun, and those that catch the
+// headlights. The lamps of headlights.js light it too, once they are on.
 //
 // Light inside the snow can enter where the surface itself is in its own shade.
 // With scatterReachNode set, scattering and wrap read the shadow 3m towards the sun
@@ -198,12 +203,13 @@ class SnowMaterial extends MeshSSSNodeMaterial {
     this.distantShadeNode = null; // how lit it is where the shadow map ends, 0 to 1
     this.mirrorNode = null; // what is mirrored here, and in alpha how far it replaces the sky's light
     this.quickShade = false; // a cheaper soft shadow, for things drawn over what already has one
+    this.lamps = null; // from createHeadlights()
     this.matte = false; // leaves out all shine, for things drawn over and over
   }
 
   setupLightingModel(builder) {
     const model = super.setupLightingModel(builder);
-    const { wrapNode, glintNode, shineNode, scatterReachNode } = this;
+    const { wrapNode, glintNode, shineNode, scatterReachNode, lamps } = this;
     const scatters = model.useSSS;
     // three lights its scattering with the surface's shadow, so that term is added below.
     model.useSSS = false;
@@ -238,13 +244,30 @@ class SnowMaterial extends MeshSSSNodeMaterial {
       }
       if (glintNode) {
         reflectedLight.directSpecular.addAssign(
-          lightColor.mul(glintNode).mul(smoothstep(-0.05, 0.1, normalView.dot(lightDirection))));
+          lightColor.mul(glintNode.x).mul(smoothstep(-0.05, 0.1, normalView.dot(lightDirection))));
+      }
+      if (lamps) {
+        reflectedLight.directDiffuse.addAssign(lamplight(lamps).mul(BRDF_Lambert({ diffuseColor })));
+        if (glintNode) reflectedLight.directSpecular.addAssign(lamps.white(positionWorld).mul(glintNode.y).mul(LAMP_GLINT));
       }
     };
     return model;
   }
 }
+const LAMP_GLINT = 0.6;
 const WRAP = 0.4;
+
+// What reaches a surface from the car's lamps and the gantry's.
+const lamplight = lamps => Fn(() => {
+  const sum = vec3(0).toVar();
+  If(lamps.power.greaterThan(0), () => {
+    const facing = (way, wrap) => normalView.dot(cameraViewMatrix.mul(vec4(way, 0)).xyz).add(wrap).div(1 + wrap).max(0);
+    sum.assign(lamps.white(positionWorld).mul(facing(lamps.whiteFrom(positionWorld), 0.12)));
+    sum.addAssign(lamps.red(positionWorld));
+    sum.addAssign(lamps.warm(positionWorld).mul(facing(lamps.warmFrom(positionWorld), 0.1)));
+  });
+  return sum;
+})();
 const WRAP_TINT = vec3(0.88, 0.95, 1); // red light is absorbed first
 
 // The term from three's SSSLightingModel.
@@ -275,9 +298,10 @@ function innerLight(lightNode, lightColor, reach, distant) {
 // Sparse ice facets. Each cell of a grid on the ground holds one, facing a random
 // way. A facet is drawn as a soft dot of fixed size on screen, and cells are always
 // several pixels across their short side, so that dots neither fall between pixels
-// nor get cut off. Two cell sizes fade into each other with distance.
+// nor get cut off. Two cell sizes fade into each other with distance. Resolves to what
+// catches the sun and what catches the headlights.
 const GLINT_FADE = [12, 45]; // metres
-function glints(sun, amount) {
+function glints(sun, amount, lamps) {
   const p = positionWorld.xz;
   // Out here because derivatives can't be taken inside a branch.
   const dx = p.dFdx().toVar(), dy = p.dFdy().toVar();
@@ -285,9 +309,10 @@ function glints(sun, amount) {
   const away = towards.length().toVar();
 
   return Fn(() => {
-    const total = float(0).toVar();
+    const total = vec2(0).toVar();
     If(away.lessThan(GLINT_FADE[1]).and(flag.noise.greaterThan(0)), () => {
       const half = towards.div(away).add(sun.direction).normalize().toVar();
+      const byLamp = towards.div(away).add(lamps.whiteFrom(positionWorld)).normalize().toVar();
       const area = dx.x.mul(dy.y).sub(dx.y.mul(dy.x)).toVar();
       const perArea = area.abs().max(1e-10).reciprocal().mul(area.lessThan(0).select(-1, 1)).toVar();
       const level = log2(dx.dot(dx).add(dy.dot(dy)).sqrt().mul(8).max(0.008)).toVar();
@@ -303,10 +328,10 @@ function glints(sun, amount) {
         If(apart.lessThan(5), () => { // beyond that a dot is under 0.1%
           const aim = hashPair(hashCell(cell, seed.add(uint(1)))).toVar();
           const y = aim.x.mul(2).sub(1), turn = aim.y.mul(Math.PI * 2), r = y.mul(y).oneMinus().max(0).sqrt();
-          const facet = vec3(cos(turn).mul(r), y, sin(turn).mul(r));
+          const facet = vec3(cos(turn).mul(r), y, sin(turn).mul(r)).toVar();
           // A bigger cell stands for more facets, so it is likelier to flash.
           const sharp = away.mul(0.0075).max(0.008).div(size).mul(260).clamp(40, 260);
-          total.addAssign(facet.dot(half).abs().pow(sharp).mul(apart.mul(-1.4).exp()).mul(weight));
+          total.addAssign(vec2(facet.dot(half), facet.dot(byLamp)).abs().pow(vec2(sharp)).mul(apart.mul(-1.4).exp()).mul(weight));
         });
       }
     });
@@ -361,13 +386,13 @@ function settled(textures, from = 0.6, ragged = 0.3) {
   return smoothstep(-0.05, 0.05, normalWorldGeometry.y.add(edge.mul(ragged)).sub(from)).toVar();
 }
 
-function setSnow(material, snow, sun) {
+function setSnow(material, snow, sun, lamps) {
   material.colorNode = snow.color;
   material.normalNode = applySlope(snow.slope);
   material.roughnessNode = roughnessOf(snow.roughness);
   material.aoNode = aoOf(snow.ao);
   material.wrapNode = WRAP_TINT.mul(material.aoNode).mul(flag.sss);
-  material.glintNode = glints(sun, 1);
+  material.glintNode = glints(sun, 1, lamps);
   return material;
 }
 
@@ -394,7 +419,7 @@ export const RUT = { half: 0.78, width: 0.22, depth: 0.034 };
 // Packed snow with polished wheel ruts. Takes the road's own uvs (metres across,
 // metres along) and its `line` attribute: the driving line's offset, then the
 // cosine and sine of the heading.
-function createRoad(textures, sun) {
+function createRoad(textures, sun, lamps) {
   const line = attribute('line', 'vec3');
   const at = uv();
   const across = at.x, along = at.y;
@@ -447,14 +472,14 @@ function createRoad(textures, sun) {
   material.normalNode = applySlope(vec3(
     u.mul(line.y).add(v.mul(line.z)), 0, v.mul(line.y).sub(u.mul(line.z))));
   material.wrapNode = WRAP_TINT.mul(ice.mul(0.6).oneMinus()).mul(flag.sss);
-  material.glintNode = glints(sun, ice.oneMinus().mul(0.5));
+  material.glintNode = glints(sun, ice.oneMinus().mul(0.5), lamps);
   return material;
 }
 
 // The road where it runs out onto the lake, laid over the ice. `fade` is 1 at the shore
 // and 0 where nothing is left of it.
-function createRoadEnd(textures, sun) {
-  const material = createRoad(textures, sun);
+function createRoadEnd(textures, sun, lamps) {
+  const material = createRoad(textures, sun, lamps);
   const worn = blotch(textures.snow, vec2(uv().x.div(5), uv().y.div(17)));
   const kept = attribute('fade', 'float').sub(smoothstep(2, 3.6, uv().x.abs()).mul(0.12));
   material.opacityNode = smoothstep(0, 0.35, kept.sub(worn.mul(0.8)).add(smoothstep(0.75, 1, kept)));
@@ -578,7 +603,7 @@ function insideIce(textures, bend, away, cover) {
 //
 // `layers` is for lake.js, which adds what the ice mirrors: the snow cover (0 to 1), the
 // slope of the ice (world, uphill) and its roughness.
-function createIce(textures, sun, loose) {
+function createIce(textures, sun, loose, lamps) {
   const lake = attribute('lake', 'vec3');
   const inland = lake.x, across = lake.y.abs(), p = positionWorld.xz;
   const towards = cameraPosition.sub(positionWorld).toVar();
@@ -637,7 +662,8 @@ function createIce(textures, sun, loose) {
   const streak = lobe(0.12).mul(0.05).add(lobe(0.21).mul(0.16)).add(lobe(0.34).mul(0.5)).mul(scratch.mul(1.5).add(0.25))
     .mul(normalView.dot(low).max(0)).toVar();
   material.shineNode = streak.div(streak.mul(1.1).add(1)).mul(cover.mul(0.85).oneMinus());
-  material.glintNode = glints(sun, snow);
+  // Scratches and cracks catch the headlights.
+  material.glintNode = glints(sun, snow, lamps).add(vec2(0, scratch.mul(0.12).add(white.mul(0.1))));
   material.layers = { snow: cover, slope: slope.mul(flag.normal), roughness, view, away };
   return material;
 }
@@ -682,11 +708,18 @@ function createStructure(textures, name, { tint = null, lying: where = null, sky
   return material;
 }
 
+// Timber with a roof over it, which little of the sky reaches.
+function createIndoors(textures, lying, lamps) {
+  const material = createStructure(textures, 'timber', { lying, sky: attribute('sky', 'float') });
+  material.emissiveNode = material.colorNode.mul(lamps.indoors(positionWorld));
+  return material;
+}
+
 // The bridge's planks. Snow is carried in on wheels and thins out from either end;
 // where it lies thick the planks are left out, which shows the road's own snow below.
-function createDeck(textures) {
+function createDeck(textures, lamps) {
   const lying = smoothstep(0.42, 0.75, attribute('snowy', 'float').add(blotch(textures.snow, uv().div(vec2(1.1, 3.7))).sub(0.5)));
-  const material = createStructure(textures, 'timber', { lying, sky: attribute('sky', 'float') });
+  const material = createIndoors(textures, lying, lamps);
   return Object.assign(material, { name: 'deck', maskNode: lying.lessThan(0.9) });
 }
 
@@ -767,7 +800,7 @@ function createTree(textures, sun, air, light, fade = null) {
   material.positionNode = swaying(air, treeBend(true));
   // Past the shadow map the trees between it and the sun shade its lower part.
   const upwind = base.add(sun.direction.xz.normalize().mul(6));
-  material.distantShadeNode = mix(varying(light.read(upwind).level(0).r).oneMinus(), 1, smoothstep(1, 11, up));
+  material.distantShadeNode = mix(varying(light.shadow(light.read(upwind).level(0))).oneMinus(), 1, smoothstep(1, 11, up));
   const away = varying(root.xz.distance(air.eye)).toVar();
   const grain = interleavedGradientNoise(screenCoordinate.xy);
   const simple = smoothstep(...FADE.detail, away);
@@ -854,12 +887,15 @@ function createGrass(air) {
 }
 
 // Orange snow poles with a reflecting band near the top.
-function createPole(air) {
+const POLE_GLOW = vec3(0.12, 0.019, 0.0023), BAND_GLOW = 1.6;
+function createPole(air, lamps) {
   const material = new MeshStandardNodeMaterial({ name: 'pole' });
   const y = positionGeometry.y;
   const band = smoothstep(1.3, 1.31, y).mul(smoothstep(1.5, 1.49, y));
   material.colorNode = mix(vec3(0.62, 0.1, 0.012), vec3(0.85, 0.87, 0.9), band);
   material.roughnessNode = roughnessOf(mix(0.55, 0.3, band));
+  // The band throws the headlights straight back.
+  material.emissiveNode = lamps.white(positionWorld).mul(mix(POLE_GLOW, vec3(BAND_GLOW), band));
   material.positionNode = swaying(air, null, { shrink: true });
   return material;
 }
@@ -879,11 +915,15 @@ function carDirt(textures, low, dusting) {
 }
 const SPRAYED = vec3(0.68, 0.73, 0.78);
 
-function createCarPaint(textures, name, tint) {
+// The snow round the car throws a little of the lamps' light back at it.
+const BOUNCE = vec3(0.075, 0.062, 0.052);
+
+function createCarPaint(textures, name, tint, lamps) {
   const material = new MeshPhysicalNodeMaterial({ name, color: tint });
   const dirt = carDirt(textures, 0.42, 0.4);
   material.colorNode = mix(materialColor.rgb, SPRAYED, dirt);
   material.roughnessNode = roughnessOf(mix(0.38, 0.9, dirt));
+  material.emissiveNode = material.colorNode.mul(BOUNCE).mul(lamps.power);
   // Half a coat of lacquer and no metal: more of either mirrors enough blue sky to turn
   // the red to maroon in the shade.
   material.clearcoatNode = dirt.oneMinus().mul(0.5);
@@ -925,9 +965,10 @@ const createLamp = (look, roughness) =>
 // The rival: flat tints, the darker one for windows, trim and tyres. `depth` is
 // drawn first and writes only depth, so that just the ghost's nearest surface shows
 // and not every part inside it.
+const GHOST_OPACITY = 0.45, GHOST_AT_NIGHT = new Color(0x1f8dff);
 function createGhost() {
   const tint = value => new MeshBasicNodeMaterial(
-    { name: 'ghost', color: value, transparent: true, opacity: 0.45, depthWrite: false });
+    { name: 'ghost', color: value, transparent: true, opacity: GHOST_OPACITY, depthWrite: false });
   return {
     haze: tint(0x9fd4ff),
     shade: tint(0x2b5c8f),
@@ -936,9 +977,10 @@ function createGhost() {
   };
 }
 
-// `sun` is {direction, color}, both uniforms; direction points towards the sun.
-// Only direction is read here: the colour reaches materials through the light.
-export function createMaterials(textures, sun) {
+// `sun` is the uniforms of createSky(): `direction` points towards the light, be it the sun
+// or the moon. Its colour is not read here, since it reaches materials through the light.
+// `lamps` is from createHeadlights().
+export function createMaterials(textures, sun, lamps = createHeadlights()) {
   const named = (name, options) => Object.assign(new SnowMaterial(options), { name });
   const loose = looseSnow(textures); // shared, so that banks run into the ground without a seam
   const crest = attribute('crest', 'float');
@@ -950,15 +992,15 @@ export function createMaterials(textures, sun) {
   const sheet = material => Object.assign(material, { shadowSide: DoubleSide });
 
   const made = {
-    ground: sheet(underTrees(setSnow(named('ground'), loose, sun), light)),
-    road: underTrees(createRoad(textures, sun), light),
-    roadEnd: underTrees(createRoadEnd(textures, sun), light),
+    ground: sheet(underTrees(setSnow(named('ground'), loose, sun, lamps), light)),
+    road: underTrees(createRoad(textures, sun, lamps), light),
+    roadEnd: underTrees(createRoadEnd(textures, sun, lamps), light),
     track: underTrees(createTrack(textures), light),
     // `crest` is 1 along the top of a bank and 0 at its edges.
-    bank: sheet(underTrees(setGlow(setSnow(named('bank'), loose, sun), sun,
+    bank: sheet(underTrees(setGlow(setSnow(named('bank'), loose, sun, lamps), sun,
       crest.pow(2).mul(mix(0.6, 1.4, thickness)), smoothstep(0, 0.7, crest)), light)),
-    snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun), sun, float(0.5)),
-    ice: underTrees(createIce(textures, sun, loose), light),
+    snowCap: setGlow(setSnow(named('snowCap'), cappedSnow(textures), sun, lamps), sun, float(0.5)),
+    ice: underTrees(createIce(textures, sun, loose, lamps), light),
 
     timber: createStructure(textures, 'timber'),
     bark: createStructure(textures, 'bark'),
@@ -969,8 +1011,8 @@ export function createMaterials(textures, sun) {
     paintedDark: createStructure(textures, 'paintedMetal', { tint: 0x11151b }),
     cladding: createStructure(textures, 'timber', { tint: 0xb04a34 }), // boards painted red long ago
     // Indoors, or as good as: no snow lies there, and little of the sky reaches in.
-    indoors: createStructure(textures, 'timber', { lying: float(0), sky: attribute('sky', 'float') }),
-    deck: createDeck(textures),
+    indoors: createIndoors(textures, float(0), lamps),
+    deck: createDeck(textures, lamps),
     window: createLamp({ name: 'window', color: 0x20130a, emissive: 0xff8428, emissiveIntensity: 1.5 }, 0.25),
 
     tree: createTree(textures, sun, air, light),
@@ -980,20 +1022,31 @@ export function createMaterials(textures, sun) {
     treeShadow: createTreeShadow(sun, air),
     rock: createRock(textures, air),
     grass: createGrass(air),
-    pole: createPole(air),
+    pole: createPole(air, lamps),
     post: Object.assign(createStructure(textures, 'timber'), { name: 'post', positionNode: swaying(air, null, { shrink: true }) }),
     air, groundLight: light,
 
-    carPaint: createCarPaint(textures, 'paint', 0xa81408),
-    carAccent: createCarPaint(textures, 'accent', 0x14213a),
+    carPaint: createCarPaint(textures, 'paint', 0xa81408, lamps),
+    carAccent: createCarPaint(textures, 'accent', 0x14213a, lamps),
     glass: createGlass(),
     trim: createCarPart(textures, { name: 'trim', color: 0x17191c, roughness: 0.72 }, 0.28, 0.5),
     rim: createCarPart(textures, { name: 'rim', color: 0xe6e2d6, roughness: 0.4, metalness: 0.3 }, -0.12),
     tyre: createTyre(textures),
     lights: createLamp({ name: 'lights', color: 0xd9d6c8, emissive: 0xffe9c0, emissiveIntensity: 0.35 }, 0.2),
     tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff200e, emissiveIntensity: 1.4 }, 0.3),
+    floodlight: createLamp({ name: 'floodlight', color: 0xd8d2c0, emissive: 0xffc07a, emissiveIntensity: 0 }, 0.3),
     ghost: createGhost(),
   };
+  // How far the lamps are on. By day only the tail lights and the windows show.
+  const glow = [[made.lights, 0.35, 7], [made.tail, 1.4, 2.2], [made.window, 1.5, 1.5], [made.floodlight, 0, 8]];
+  // The ghost is as pale as snow under the headlights, so it gets bluer and more solid.
+  const { haze, shade } = made.ghost, pale = haze.color.clone();
+  made.setLamps = on => {
+    for (const [material, day, night] of glow) material.emissiveIntensity = day + (night - day) * on;
+    haze.color.copy(pale).lerp(GHOST_AT_NIGHT, on);
+    haze.opacity = shade.opacity = GHOST_OPACITY + 0.25 * on;
+  };
+  for (const material of Object.values(made)) if (material.isMaterial && 'lamps' in material) material.lamps = lamps;
   for (const name of ['stone', 'timber', 'cladding', 'rock', 'pole', 'post']) throwFromBehind(made[name], sun);
   return made;
 }

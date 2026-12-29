@@ -9,6 +9,7 @@ import { Box3, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3 } 
 import { makeRng } from '../game/rng.js';
 import { addStructureColliders, BRIDGE, CABINS, GANTRY, planStructures, WALL, wingOf } from '../game/scenery.js';
 import { smooth } from '../game/terrain.js';
+import { GANTRY_LAMP } from './headlights.js';
 import { FADE } from './materials.js';
 import { freeze } from './scatter.js';
 
@@ -114,7 +115,7 @@ function workshop(rng, sky = () => 1) {
         geometry.computeBoundingSphere();
         const mesh = new Mesh(geometry, materials[look]);
         mesh.name = `${name} ${look}`;
-        mesh.castShadow = look !== 'window' && look !== 'deck';
+        mesh.castShadow = look !== 'window' && look !== 'deck' && look !== 'floodlight';
         mesh.receiveShadow = true;
         group.add(mesh);
       }
@@ -352,6 +353,13 @@ function gantry(shop, plan, terrain) {
     shop.block('paintedMetal', [leg * 2 + 0.4, 0.07, 0.07], at(0, y, dz));
   }
   shop.block('paintedDark', [leg * 2 - 0.5, tall - 0.12, 0.16], at(0, clear + tall / 2 + 0.03, 0));
+  // Floodlights on arms, held out so that they light the sign and the road under it.
+  const [aside, height, before] = GANTRY_LAMP;
+  for (const s of [1, -1]) {
+    shop.block('paintedDark', [0.05, 0.05, -before], at(s * aside, height + 0.1, before / 2));
+    shop.block('paintedDark', [0.62, 0.1, 0.24], at(s * aside, height + 0.07, before));
+    shop.block('floodlight', [0.54, 0.05, 0.18], at(s * aside, height, before));
+  }
   // Readers face down the road, so words run from +X to -X.
   const word = plan.name.toUpperCase(), wide = word.length * 6 - 1;
   [...word].forEach((letter, i) => LETTERS[letter].forEach((bits, row) => {

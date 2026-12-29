@@ -9,7 +9,7 @@
 import { HalfFloatType, NearestFilter, RGFormat } from 'three/webgpu';
 import {
   Fn, Loop, context, exp, float, fract, getViewPosition, int, interleavedGradientNoise, lightShadowMatrix,
-  max, min, screenCoordinate, smoothstep, texture, uniform, uv, vec2, vec4,
+  max, min, screenCoordinate, smoothstep, texture, uv, vec2, vec4,
 } from 'three/tsl';
 import GodraysNode from 'three/addons/tsl/display/GodraysNode.js';
 import { shadowEdge } from './softShadow.js';
@@ -20,12 +20,14 @@ const DENSITY = 0.00026;
 const CONTRAST = 3;
 const FORWARD = 0.42; // how strongly haze throws light onwards
 
-// `depth` is a depth texture's node, and `turn` a uniform that varies the grain by frame.
+// `depth` is a depth texture's node, `turn` a uniform that varies the grain by frame, and
+// `towards` one with the direction to the light, which the sun and the moon share.
 class ShaftsNode extends GodraysNode {
   static get type() { return 'ShaftsNode'; }
 
-  constructor(depth, camera, sun, turn) {
+  constructor(depth, camera, sun, turn, towards) {
     super(depth, camera, sun);
+    this.towards = towards;
     this.turn = turn;
     const { texture: target } = this._godraysRenderTarget;
     Object.assign(target, { type: HalfFloatType, format: RGFormat, minFilter: NearestFilter, magFilter: NearestFilter });
@@ -33,8 +35,7 @@ class ShaftsNode extends GodraysNode {
 
   // Leaves how much light there is in x, and how far off the surface behind it is in y.
   setup(builder) {
-    const { _light: sun, _camera: camera } = this;
-    const towards = uniform(sun.position.clone().sub(sun.target.position).normalize());
+    const { _light: sun, _camera: camera, towards } = this;
     const eye = this._cameraPosition;
 
     const march = Fn(() => {
@@ -69,7 +70,7 @@ class ShaftsNode extends GodraysNode {
   }
 }
 
-export const shafts = (depth, camera, sun, turn) => new ShaftsNode(depth, camera, sun, turn);
+export const shafts = (depth, camera, sun, turn, towards) => new ShaftsNode(depth, camera, sun, turn, towards);
 
 // The shafts at the picture's own size. They are drawn at half of it, and each pixel
 // takes from those of its four neighbours that are about as far off as it is, or light

@@ -350,16 +350,22 @@ export function buildScatter(placements, materials, mirrors = () => false) {
   }
 
   let last = null;
+  const lightFrom = new Vector3(), lightNow = new Vector3();
   function update(camera, { sun = null, seconds = performance.now() / 1000, reflecting = false } = {}) {
     const look = lookFrom(camera);
     air.eye.value.set(look.x, look.z);
     air.before.value = last ? air.now.value : seconds;
     air.now.value = seconds;
-    if (last && last.reflecting === reflecting && Math.hypot(last.x - look.x, last.z - look.z) < STEP) {
+    // The light turns once a run, from the sun to the moon. It moves with the box too, but
+    // that is along with the camera.
+    if (sun) lightNow.copy(sun.position).sub(sun.target.position).normalize();
+    const turnedLight = lightNow.distanceToSquared(lightFrom) > 1e-4;
+    if (last && !turnedLight && last.reflecting === reflecting && Math.hypot(last.x - look.x, last.z - look.z) < STEP) {
       const turned = Math.abs(Math.atan2(Math.sin(look.heading - last.heading), Math.cos(look.heading - last.heading)));
       if (turned + Math.max(0, look.half - last.half) < TURN) return;
     }
     last = { ...look, reflecting };
+    lightFrom.copy(lightNow);
     arrange(look, sun, reflecting);
   }
 

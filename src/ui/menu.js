@@ -12,7 +12,7 @@ import { readGhostFile } from '../game/ghostFile.js';
 import { createRouteMap } from '../game/routeMap.js';
 import { createStage, normaliseCode, PRESETS } from '../game/stage.js';
 import { createControls } from './controls.js';
-import { button, createNotice, element, named, newId, svg } from './dom.js';
+import { button, createNotice, element, named, newId, svg, toggle } from './dom.js';
 import { exportGhost } from './exportGhost.js';
 
 const MAP = { width: 150, height: 32, margin: 2 };
@@ -137,6 +137,11 @@ export function createMenu(game, { go }) {
     return { value, radio, node: element('label', { class: 'segment' }, radio, element('span', {}, label)) };
   });
 
+  const sunset = toggle('Sunset during the run', () => {
+    settings.sunset = !settings.sunset;
+    sunset.show(settings.sunset);
+  });
+
   const start = element('button', { type: 'submit', class: 'button primary' }, 'Start');
   const heading = element('h1', { id: newId() }, 'Snow Rally');
   const group = (legend, ...children) => element('fieldset', {}, element('legend', {}, legend), ...children);
@@ -160,6 +165,7 @@ export function createMenu(game, { go }) {
     notice.node,
     storage.canSave ? null : element('p', { class: 'fine' },
       'This browser is not saving anything for this page. Your name, times and ghosts will be gone once you close it, reload it or load another stage.'),
+    group('Light', sunset.node),
     group('Quality', element('div', { class: 'segments' }, ...quality.map(({ node }) => node))),
     createControls()),
   element('div', { class: 'sheet-foot' }, start));
@@ -201,6 +207,7 @@ export function createMenu(game, { go }) {
     refresh() {
       notice.clear();
       name.value = settings.name;
+      sunset.show(settings.sunset);
       for (const { value, radio } of quality) radio.checked = value === effects.preset;
       for (const row of rows) showRow(row, row === typed ? code.value.trim() && normaliseCode(code.value) : row.value);
       showRivals();

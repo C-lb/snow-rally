@@ -60,6 +60,10 @@ A link with `?stage=your-code` on the end opens the game on that stage.
 
 Best times, ghosts and settings are kept in the browser. Clearing its site data deletes them.
 
+## Sunset
+
+The sun starts to set 30 seconds into a run, and by 70 seconds it is night, with a moon and headlights. A restart brings back the day. It makes no difference to times or ghosts. To keep the daylight, turn off Sunset during the run on the menu.
+
 ## Quality
 
 Low, Medium and High are on the menu. They change the resolution, the number of particles, and how fine the shadows, reflections and light shafts are. Low leaves out ambient occlusion and light shafts. If the frame rate drops, the game lowers its resolution until it recovers.

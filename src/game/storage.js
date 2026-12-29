@@ -14,7 +14,7 @@
 //                                'best' where there is no import
 //   storage.getRival(code)       that ghost, or null
 //   storage.canSave             whether anything will be here after a reload
-//   storage.settings             {name, quality, muted, rival}; assign to change
+//   storage.settings             {name, quality, muted, rival, sunset}; assign to change
 
 import { cleanName, parseGhost } from './ghost.js';
 
@@ -87,13 +87,15 @@ export function createStorage(backend = browserStorage()) {
 
   const saveImport = ghost => save(`import:${ghost.code}`, ghost);
 
-  const values = { name: 'Driver', quality: 'medium', muted: false, rival: 'best' };
+  const values = { name: 'Driver', quality: 'medium', muted: false, rival: 'best', sunset: true };
+  const yesOrNo = value => (typeof value === 'boolean' ? value : undefined);
   // What each setting becomes when given `value`, or undefined to leave it.
   const accept = {
     name: value => cleanName(value) || 'Driver',
     quality: value => (QUALITY.includes(value) ? value : undefined),
-    muted: value => (typeof value === 'boolean' ? value : undefined),
+    muted: yesOrNo,
     rival: value => (RIVALS.includes(value) ? value : undefined),
+    sunset: yesOrNo,
   };
   let stored = null;
   try {

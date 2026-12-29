@@ -20,6 +20,7 @@ const TEXEL = 0.08; // metres, a little over the wide side of one
 const BIAS = 0.05; // metres along the light; nothing closer than this casts a shadow
 const QUICK_TAPS = 4, QUICK_BLUR = vec2(0.12, 0.06); // for leaves and tracks, in metres across and up the light
 const BESIDE = [0.35, 1]; // metres to either side to look for a wall
+const SLOPE = 8; // metres along the light for each metre up it, on ground that a light 9 degrees up falls on
 const SEARCH_TAPS = { 8: 8, 16: 8, 32: 16 };
 
 const PER_METRE = vec2(1 / (2 * BOX.half), 1 / (BOX.above + BOX.below));
@@ -39,7 +40,7 @@ export const shadowEdge = at => {
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 const turned = v => vec2(v.dot(vec2(Math.cos(GOLDEN), -Math.sin(GOLDEN))), v.dot(vec2(Math.sin(GOLDEN), Math.cos(GOLDEN))));
 
-const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture, shadowCoord }, { material }) => {
+const softFilter = ({ towards, slope, taps, search, soft, turn }) => Fn(({ depthTexture, shadowCoord }, { material }) => {
   const at = shadowCoord.xy.toVar(), depth = shadowCoord.z.toVar();
   const lit = float(1).toVar(), edge = shadowEdge(at).toVar();
 
@@ -85,7 +86,7 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
       const gap = depth.sub(textureLoad(depthTexture, texel).x).mul(RANGE).toVar();
       // Something this far to the side only covers part of the sun from a distance. The
       // first texel or so is let off, or edges would come out in steps of the map.
-      If(gap.greaterThan(reach.sub(TEXEL).max(0).div(SPREAD).add(reach.mul(8))), () => {
+      If(gap.greaterThan(reach.sub(TEXEL).max(0).div(SPREAD).add(reach.mul(slope))), () => {
         found.addAssign(1);
         nearness.addAssign(gap.max(0.1).reciprocal());
       });
@@ -114,7 +115,7 @@ const softFilter = ({ towards, taps, search, soft, turn }) => Fn(({ depthTexture
         // Low light runs nearly along the ground, so the ground under a tap further up
         // is much nearer the sun. The allowance keeps it from shading itself, but never
         // hides the thing that was found, or shadows would start short of its foot.
-        const allow = off.abs().dot(vec2(3, 8)).min(away.mul(0.5)).div(RANGE);
+        const allow = off.abs().dot(vec2(3, slope)).min(away.mul(0.5)).div(RANGE);
         sum.addAssign(texture(depthTexture, at.add(off.mul(PER_METRE))).compare(depth.sub(allow)));
         spoke.assign(turned(spoke));
       });
@@ -136,7 +137,7 @@ export function applySoftShadow(sun, { taps, soft, turn } = {}) {
   let rig = rigs.get(sun);
   if (!rig) {
     rig = {
-      towards: uniform(sun.position.clone().sub(sun.target.position).normalize()),
+      towards: uniform(sun.position.clone().sub(sun.target.position).normalize()), slope: uniform(SLOPE),
       taps: uniform(16, 'int'), search: uniform(SEARCH_TAPS[16], 'int'), soft: uniform(1, 'int'),
       turn: uniform(0),
     };
@@ -162,6 +163,15 @@ export function applySoftShadow(sun, { taps, soft, turn } = {}) {
   if (turn !== undefined) rig.turn.value = turn;
   return { taps: rig.taps.value, search: rig.search.value, soft: rig.soft.value === 1, turn: rig.turn.value };
 }
+
+// Turns the light to come from somewhere else, `direction` being a unit vector towards it.
+// The next followShadow() moves the map.
+export function turnShadow(sun, direction) {
+  const { towards, slope } = rigs.get(sun);
+  towards.value.copy(direction);
+  slope.value = SLOPE * STEEPNESS / (direction.y / Math.hypot(direction.x, direction.z));
+}
+const STEEPNESS = Math.tan(9 * Math.PI / 180); // what SLOPE is for
 
 // Centres the shadow map on a point on the ground, in whole texels. Call it once a
 // frame, before rendering, with the middle of what the player sees.

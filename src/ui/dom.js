@@ -48,6 +48,20 @@ export const icon = name => svg('svg', { class: 'icon', viewBox: '0 0 24 24', 'a
 export const button = (label, onclick, { kind = '', iconName = null, ...attributes } = {}) => element(
   'button', { type: 'button', class: `button ${kind}`.trim(), onclick, ...attributes }, iconName ? icon(iconName) : null, label);
 
+// A row that is on or off, with the key that does the same if there is one. Returns
+// {node, show(on)}.
+export function toggle(label, flip, key = null) {
+  const state = element('span', { class: 'row-end' });
+  const node = element('button', { type: 'button', class: 'toggle', onclick: flip }, key && element('kbd', {}, key), label, state);
+  return {
+    node,
+    show(on) {
+      node.setAttribute('aria-pressed', String(on));
+      state.textContent = on ? 'On' : 'Off';
+    },
+  };
+}
+
 // Text for a name from outside, kept from reordering what stands next to it.
 export const named = text => element('bdi', {}, text);
 

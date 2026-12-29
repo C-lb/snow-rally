@@ -2,6 +2,7 @@ import { Scene, Vector3 } from 'three/webgpu';
 import { createAudio } from './audio.js';
 import { copyState, createCar, createState, interpolateState } from './game/car.js';
 import { createColliders } from './game/colliders.js';
+import { daylightAt } from './game/daylight.js';
 import { createRecorder, parseGhost } from './game/ghost.js';
 import { createRace, START_S } from './game/race.js';
 import { addSceneryColliders, bridgeRoom, placeScenery } from './game/scenery.js';
@@ -15,6 +16,7 @@ import { createDrawnGround } from './render/drawnGround.js';
 import { createEffects, createResolutionScaler } from './render/effects.js';
 import { createGhostCar } from './render/ghostCar.js';
 import { buildGround } from './render/ground.js';
+import { createHeadlights } from './render/headlights.js';
 import { buildLake, reflect } from './render/lake.js';
 import { createMaterials, materialFlags } from './render/materials.js';
 import { createMenuCamera } from './render/menuCamera.js';
@@ -23,7 +25,7 @@ import { createPost } from './render/post.js';
 import { createRenderer } from './render/renderer.js';
 import { buildScatter, settle, treeOutlines } from './render/scatter.js';
 import { createSky } from './render/sky.js';
-import { applySoftShadow, followShadow } from './render/softShadow.js';
+import { applySoftShadow, followShadow, turnShadow } from './render/softShadow.js';
 import { buildStructures } from './render/structures.js';
 import { chooseBearing } from './render/sunPath.js';
 import { generateTextures } from './render/textures.js';
@@ -117,7 +119,7 @@ async function buildWorld(stage, terrain, materials, scene, sky) {
     settle(placements, ground);
   });
   const structures = await timed('structures', () => buildStructures(stage, terrain, materials, colliders));
-  await timed('tree shade', () => materials.groundLight.bake(treeOutlines(placements), structures.userData.lamps));
+  await timed('tree shade', () => materials.groundLight.bake(treeOutlines(placements), structures.userData.lamps, sky.moonDirection));
   const lake = await timed('lake', () => buildLake(stage, terrain, materials, ground, sky));
   const scatter = await timed('scatter', () => buildScatter(placements, materials, lake.mirrors));
   const groundAt = await timed('drawn ground', () => createDrawnGround(ground, terrain));
@@ -146,7 +148,8 @@ async function startScene(renderer, textures) {
   const { sun } = sky;
   renderer.shadowMap.enabled = true;
   applySoftShadow(sun, { taps: 16 });
-  const materials = createMaterials(textures, sky.uniforms);
+  const lamps = createHeadlights();
+  const materials = createMaterials(textures, sky.uniforms, lamps);
   const { placements, scatter, structures, lake, colliders, groundAt } = await buildWorld(stage, terrain, materials, scene, sky);
   const view = createCamera(terrain, bridgeRoom(structures.userData.plan));
   const { camera } = view;
@@ -166,11 +169,11 @@ async function startScene(renderer, textures) {
   const tracks = createTracks(terrain, { groundAt, materials });
   const spot = {};
   const particles = createParticles(renderer, {
-    flakes, spray, sky, surfaceAt: terrain.surface, bridge: structures.userData.plan.bridge,
+    flakes, spray, sky, lamps, surfaceAt: terrain.surface, bridge: structures.userData.plan.bridge,
     heightAt: (x, z) => groundAt(x, z, spot).y,
   });
   scene.add(tracks.mesh, particles.group);
-  const post = createPost(renderer, scene, camera, sun);
+  const post = createPost(renderer, scene, camera, sky);
   particles.setDepth(post.depth);
   const race = createRace(stage, terrain);
   const audio = createAudio({ muted: storage.settings.muted });
@@ -251,6 +254,19 @@ async function startScene(renderer, textures) {
     followShadow(sun, aim);
   };
 
+  // The hour goes by the run's clock, which stands at 0 until the start and carries on
+  // after the finish. Test scripts can set one of their own.
+  let clock = null;
+  const setHour = () => {
+    const time = ui.inMenu ? 0 : race.time + after;
+    const hour = daylightAt(clock ?? time, clock !== null || storage.settings.sunset);
+    sky.update(hour);
+    turnShadow(sun, sky.uniforms.direction.value);
+    lamps.update(shown, hour.lamps, structures.userData.plan.gantries);
+    materials.setLamps(hour.lamps);
+    post.setNight(hour.lamps);
+  };
+
   const fly = params.has('fly');
   uiRoot.hidden = fly;
   let s = 0;
@@ -278,9 +294,10 @@ async function startScene(renderer, textures) {
     return { ok: true, code, saved };
   };
   window.__rally.begin = ui.begin; // past the menu
+  window.__rally.setClock = seconds => { clock = seconds; };
   let windTime = null; // seconds, or null to follow the clock
   window.__rally.holdWind = seconds => { windTime = seconds; };
-  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, tracks, effects, post });
+  Object.assign(window.__rally, { scene, camera, materials, scatter, structures, lake, particles, lamps, tracks, effects, post });
   window.__rally.teleport = fraction => {
     const at = Math.max(0, Math.min(1, fraction)) * stage.length;
     if (!fly) return putCar(at);
@@ -316,6 +333,7 @@ async function startScene(renderer, textures) {
   const fit = createFit(renderer, camera);
   const draw = (dt, flow, seconds) => {
     if (fit(Math.min(window.devicePixelRatio, effects.settings.maxPixelRatio) * scaler.scale)) post.resize();
+    setHour();
     aimShadow();
     lake.update(camera);
     scatter.update(camera, { sun, seconds, reflecting: lake.reflecting });
@@ -337,6 +355,28 @@ async function startScene(renderer, textures) {
     draw(STEP, 0, 0);
     await breathe();
   }
+  // Then at dusk and at night, from the start.
+  place(9);
+  position.copy(terrain.at(9));
+  for (const hour of [45, 60, 100, null]) {
+    clock = hour;
+    renderer.updateFrame();
+    draw(STEP, 0, 0);
+    await breathe();
+  }
+  // Trees change material with distance, not all of which the stops above came upon. Nor
+  // have there been any tracks yet.
+  const { tree, treeFar, treeNear, treeFull } = materials;
+  const other = new Map([[tree, treeFar], [treeFar, tree], [treeNear, treeFull], [treeFull, treeNear]]);
+  const swapTrees = () => scatter.group.traverse(mesh => { mesh.material = other.get(mesh.material) ?? mesh.material; });
+  swapTrees();
+  tracks.mesh.visible = true;
+  tracks.mesh.geometry.setDrawRange(0, 3);
+  renderer.updateFrame();
+  draw(STEP, 0, 0);
+  await breathe();
+  swapTrees();
+  tracks.clear();
   position.copy(home);
   particles.clear();
   view.snap();

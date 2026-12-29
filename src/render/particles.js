@@ -7,8 +7,9 @@
 // leaves on the screen in a short exposure. `puffs` are big soft sprites, so they are
 // few. Puffs and grit share the spray pool: every fourth place is a puff.
 //
-// Light: each particle looks itself up once in the sun's shadow map, as it was drawn
-// for the frame before, and follows it over a few frames.
+// Light: each particle looks itself up once in the shadow map of the sun, or the moon, as
+// it was drawn for the frame before, and follows it over a few frames. The car's lamps
+// light it too, from where it is.
 
 import {
   BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, NearestFilter,
@@ -39,8 +40,6 @@ const JUMP = 6; // metres in one frame: moved, not driven
 const PUFF_SHARE = 4; // one place in so many
 const FLOOR = { size: 96, cell: 0.5 }; // the window of ground heights
 
-// Radiance of sunlit and shaded snow in the air, in the sun's units.
-const SKYLIGHT = vec3(0.29, 0.335, 0.5);
 // Puffs with the sun behind them are the brightest things in view after the sun. Past
 // KNEE they level off towards BRIGHTEST, so that what blooms is a glow and not a hole.
 const KNEE = 2.5, BRIGHTEST = 5;
@@ -91,8 +90,9 @@ function bakePuffs(renderer) {
   return target;
 }
 
-// `sky` is the result of createSky(), `heightAt(x, z)` the ground as drawn, `surfaceAt`
-// terrain.surface, and `bridge` the covered bridge from planStructures(). Returns
+// `sky` is the result of createSky(), `lamps` of createHeadlights(), `heightAt(x, z)` the
+// ground as drawn, `surfaceAt` terrain.surface, and `bridge` the covered bridge from
+// planStructures(). Returns
 //
 //   group                          add it to the scene
 //   update(dt, camera, carState)   once a frame, with the car as drawn, once the camera
@@ -104,9 +104,12 @@ function bakePuffs(renderer) {
 //   setDepth(node)                 the texture that puffs read the depth of the scene behind
 //                                  them from, such as a pass's depth. It may be any size.
 //   dispose()
-export function createParticles(renderer, { flakes, spray, sky, heightAt, surfaceAt, bridge }) {
+export function createParticles(renderer, { flakes, spray, sky, lamps, heightAt, surfaceAt, bridge }) {
   const { sun } = sky;
-  const sunlight = sky.uniforms.color.mul(sun.intensity / (4 * Math.PI)), towardsSun = sky.uniforms.direction;
+  const { light, skylight, direction: towardsSun } = sky.uniforms, sunlight = light.div(4 * Math.PI);
+  // What the car's lamps make of snow in the air: the headlights, less the further round
+  // it one looks from, and the red behind.
+  const lamplit = p => lamps.white(p).mul(0.17).add(lamps.red(p).mul(0.16)).add(lamps.warm(p).mul(0.08));
   const group = new Group();
   group.name = 'particles';
 
@@ -342,7 +345,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const alpha = smoothstep(0, EDGE, rim.x.min(rim.y).min(rim.z)).mul(smoothstep(1, 4, away)).mul(roofed(p).oneMinus());
     // Flat crystals turning over catch the light and lose it again.
     const tumble = sin(time.mul(chance.x.mul(3).add(1.5)).add(chance.y.mul(40))).mul(0.5).add(0.5).toVar();
-    const colour = sunlight.mul(phase(facing(p))).mul(here.w).mul(tumble.mul(tumble).mul(1.8).add(0.5)).add(SKYLIGHT.mul(1.25));
+    const colour = sunlight.mul(phase(facing(p))).mul(here.w).mul(tumble.mul(tumble).mul(1.8).add(0.5)).add(skylight.mul(1.25)).add(lamplit(p).mul(tumble.mul(1.4).add(0.6)));
     const { vertex, opacity } = streak({
       p, v: vec3(0), alpha: alpha.mul(0.85), least: 0.85, most: 4,
       radius: chance.x.mul(chance.x).mul(0.01).add(0.008).mul(tumble.mul(0.35).add(0.75)),
@@ -357,7 +360,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
     const chip = looks.w.equal(CHIP).toVar();
     // Chips are mirrors: dark most of the time, and now and then they flash.
     const flash = sin(time.mul(chance.x.mul(26).add(14)).add(chance.y.mul(40))).max(0).pow(6).mul(5).add(0.35);
-    const colour = sunlight.mul(phase(facing(p))).mul(looks.y).mul(chip.select(flash, 0.62)).add(SKYLIGHT.mul(chip.select(0.9, 1.15)));
+    const colour = sunlight.mul(phase(facing(p))).mul(looks.y).mul(chip.select(flash, 0.62)).add(skylight.mul(chip.select(0.9, 1.15))).add(lamplit(p));
     const { vertex, opacity } = streak({
       p, v: going.xyz, radius: looks.x, least: 0.8, most: 7,
       alpha: smoothstep(0, 0.16, left).mul(smoothstep(1.2, 4, p.distance(eye))).mul(0.95),
@@ -401,7 +404,7 @@ export function createParticles(renderer, { flakes, spray, sky, heightAt, surfac
       return out;
     })();
     const c = facing(p).toVar();
-    const bright = varying(sunlight.mul(phase(c)).mul(looks.y)), dim = varying(SKYLIGHT.mul(vapour.select(0.8, 1.05)));
+    const bright = varying(sunlight.mul(phase(c)).mul(looks.y)), dim = varying(skylight.mul(vapour.select(0.8, 1.05)).add(lamplit(p)));
     const picture = texture(puffs.texture, spot).toVar();
     // Old puffs come apart where they were thin.
     const gone = view.w.mul(0.3), thick = smoothstep(gone, gone.add(0.75), picture.r).toVar();

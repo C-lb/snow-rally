@@ -363,9 +363,9 @@ describe('storage', () => {
   });
 
   test('has settings with safe defaults', () => {
-    const defaults = { name: 'Driver', quality: 'medium', muted: false, rival: 'best' };
+    const defaults = { name: 'Driver', quality: 'medium', muted: false, rival: 'best', sunset: true };
     expect({ ...createStorage(fake()).settings }).toEqual(defaults);
-    for (const junk of ['{', 'null', '[]', '"x"', '{"name":7,"quality":"ultra","muted":"yes","rival":"all"}']) {
+    for (const junk of ['{', 'null', '[]', '"x"', '{"name":7,"quality":"ultra","muted":"yes","rival":"all","sunset":0}']) {
       const backend = fake();
       backend.items.set('snow-rally:settings', junk);
       expect({ ...createStorage(backend).settings }).toEqual(defaults);
@@ -375,9 +375,9 @@ describe('storage', () => {
   test('saves settings, and keeps the name between 1 and 24 characters', () => {
     const backend = fake();
     const { settings } = createStorage(backend);
-    Object.assign(settings, { name: '  Ann  ', quality: 'high', muted: true, rival: 'none' });
+    Object.assign(settings, { name: '  Ann  ', quality: 'high', muted: true, rival: 'none', sunset: false });
     expect({ ...createStorage(backend).settings })
-      .toEqual({ name: 'Ann', quality: 'high', muted: true, rival: 'none' });
+      .toEqual({ name: 'Ann', quality: 'high', muted: true, rival: 'none', sunset: false });
     settings.name = '🚗'.repeat(30);
     expect(Array.from(settings.name)).toHaveLength(24);
     settings.name = '   ';

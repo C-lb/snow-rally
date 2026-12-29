@@ -13,13 +13,13 @@
 // pre-pass and the scene pass stay for good, since the scene's materials are compiled for them.
 
 import {
-  AgXToneMapping, Color, Data3DTexture, DataTexture, HalfFloatType, LinearFilter, Matrix4, MeshBasicNodeMaterial, PassNode,
+  AgXToneMapping, Data3DTexture, DataTexture, HalfFloatType, LinearFilter, Matrix4, MeshBasicNodeMaterial, PassNode,
   RGFormat, RedFormat, RenderPipeline, SRGBColorSpace, UnsignedByteType,
 } from 'three/webgpu';
 import {
   Fn, Loop, builtinAOContext, context, float, fract, int, interleavedGradientNoise, mrt, normalView, packNormalToRGB,
   perspectiveDepthToViewZ, renderOutput, rtt, sample, screenCoordinate, screenUV, smoothstep, texture, texture3D, uniform,
-  unpackRGBToNormal, uv, vec2, vec3, vec4, velocity, velocityViewZ, viewZToPerspectiveDepth,
+  unpackRGBToNormal, uv, vec2, vec4, velocity, velocityViewZ, viewZToPerspectiveDepth,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -34,7 +34,7 @@ const SHUTTER = 1 / 90; // seconds
 const LONGEST = 0.035; // of the picture's width, for a blur
 // Light above `threshold` glows, and above `most` no more than that, or the sun on the car's
 // roof would hide the rest of the car.
-const BLOOM = { strength: 0.17, radius: 0.55, threshold: 3, most: 14 };
+const BLOOM = { strength: 0.17, radius: 0.55, threshold: 3, nightly: 1.4, most: 14 };
 const VIGNETTE = 0.2; // how much darker the corners are
 const CUBE = 32;
 const DEPTHWAYS = 4; // metres a frame, towards and away together, that the pre-pass can tell
@@ -221,20 +221,23 @@ function averageFrames(picture, prePass, camera) {
 
 // ---- The chain ----
 
-// `sun` has to have its shadow already. Returns
+// `sky` is the result of createSky(), and its sun has to have its shadow already. Returns
 //
 //   rebuild(settings)  takes the settings from createEffects(). Call it once before
 //                      drawing, and again after any change.
 //   render(seconds)    draws a frame; seconds is the time since the last, which is how far things
 //                      have moved
+//   setNight(share)    0 by day, 1 once the lamps are on
 //   cut()              the next frame has nothing to do with the last: the car has been
 //                      put elsewhere, or the camera has jumped
 //   resize()           after the renderer has a new size
 //   depth              the pre-pass's depth, as a texture node
 //   dispose()          frees everything
-export function createPost(renderer, scene, camera, sun) {
+export function createPost(renderer, scene, camera, sky) {
+  const { sun, uniforms: { direction: towards, light } } = sky;
   const steady = uniform(1), turn = uniform(0), exposure = uniform(1), samples = uniform(8, 'int');
-  let cutting = true, frames = 0;
+  const graded = uniform(1); // how much of the grade there is
+  let cutting = true, frames = 0, night = 0;
 
   const blank = Object.assign(new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { needsUpdate: true });
   const cube = Object.assign(new Data3DTexture(gradeCube(CUBE), CUBE, CUBE, CUBE), {
@@ -280,10 +283,9 @@ export function createPost(renderer, scene, camera, sun) {
 
     let picture = scenePass.getTextureNode();
     if (shaftSteps) {
-      const node = add('shafts', shafts(depth, camera, sun, turn));
+      const node = add('shafts', shafts(depth, camera, sun, turn, towards));
       const { near, far } = camera;
       const away = perspectiveDepthToViewZ(depth.sample(uv()).r, uniform(near).onFrameUpdate(() => camera.near), uniform(far)).negate();
-      const light = vec3(...new Color(sun.color).multiplyScalar(sun.intensity).toArray());
       picture = add('lit', rtt(vec4(picture.rgb.add(light.mul(spreadShafts(node, away))), 1), null, null, { depthBuffer: false }));
     }
 
@@ -292,10 +294,11 @@ export function createPost(renderer, scene, camera, sun) {
     if (motionBlur) picture = add('blur', rtt(blurAlong(picture, motion, { samples, exposure, turn }), null, null, { depthBuffer: false }));
     const glow = add('bloom', bloom(vec4(picture.rgb.min(BLOOM.most), 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold));
     glow.smoothWidth.value = 2;
+    setNight(night);
 
     let shown = renderOutput(vec4(picture.rgb.add(glow.getTextureNode().rgb), 1), AgXToneMapping, SRGBColorSpace);
     if (grade) {
-      shown = lut3D(shown.clamp(), texture3D(cube), CUBE, float(1));
+      shown = lut3D(shown.clamp(), texture3D(cube), CUBE, graded);
       const off = uv().sub(0.5).length();
       shown = shown.rgb.mul(smoothstep(0.38, 0.75, off).mul(VIGNETTE).oneMinus());
     }
@@ -328,9 +331,17 @@ export function createPost(renderer, scene, camera, sun) {
     cutting = false;
   }
 
+  // Lamps in the dark glow from less light than the sun by day, and the grade, which was
+  // made for daylight, would take what detail the shadows have left.
+  function setNight(share) {
+    night = share;
+    graded.value = 1 - 0.2 * share;
+    parts.bloom.threshold.value = BLOOM.threshold + (BLOOM.nightly - BLOOM.threshold) * share;
+  }
+
   const cut = () => { cutting = true; };
   return {
-    rebuild, render, cut, depth,
+    rebuild, render, setNight, cut, depth,
     resize: cut,
     get parts() { return { prePass, scenePass, ...parts }; }, // for tests
     dispose() {

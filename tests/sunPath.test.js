@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { createStage } from '../src/game/stage.js';
 import { createTerrain } from '../src/game/terrain.js';
-import { chooseBearing, sunDirection, sunlitShare } from '../src/render/sunPath.js';
+import { chooseBearing, moonDirection, sunDirection, sunlitShare } from '../src/render/sunPath.js';
 
 describe('sunDirection', () => {
   test('is a unit vector 9 degrees up, turning from +Z towards +X', () => {
@@ -42,4 +42,16 @@ test.each(['pinewood', 'long lake', 'night crow'])('%s keeps most of its road in
   expect(Math.abs(bearing)).toBeGreaterThanOrEqual(40);
   expect(Math.abs(bearing)).toBeLessThanOrEqual(60);
   expect(sunlitShare(terrain, stage.length, bearing)).toBeGreaterThan(0.65);
+});
+
+describe('moonDirection', () => {
+  test('is ahead, higher than the sun, and on the other side of the road', () => {
+    for (const bearing of [-60, -40, 40, 60]) {
+      const moon = moonDirection(bearing), sun = sunDirection(bearing);
+      expect(Math.hypot(moon.x, moon.y, moon.z)).toBeCloseTo(1, 10);
+      expect(moon.y).toBeGreaterThan(sun.y);
+      expect(moon.z).toBeGreaterThan(0.5);
+      expect(Math.sign(moon.x)).toBe(-Math.sign(sun.x));
+    }
+  });
 });

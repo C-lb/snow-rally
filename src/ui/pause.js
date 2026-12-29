@@ -2,28 +2,16 @@
 
 import { formatTime } from '../game/format.js';
 import { createControls } from './controls.js';
-import { button, element, newId } from './dom.js';
+import { button, element, newId, toggle } from './dom.js';
 
 export function createPause(game, { resume, restart, quit, setMuted }) {
   const { race, stage, effects, audio } = game;
   const heading = element('h1', { id: newId() }, 'Paused');
   const progress = element('p', { class: 'fine' });
 
-  // A row that is on or off, with the key that does the same.
-  const toggle = (label, key, flip) => {
-    const state = element('span', { class: 'row-end' });
-    const node = element('button', { type: 'button', class: 'toggle', onclick: flip }, element('kbd', {}, key), label, state);
-    return {
-      node,
-      show(on) {
-        node.setAttribute('aria-pressed', String(on));
-        state.textContent = on ? 'On' : 'Off';
-      },
-    };
-  };
-  const sound = toggle('Sound', 'M', () => setMuted(!audio.muted));
+  const sound = toggle('Sound', () => setMuted(!audio.muted), 'M');
   const keys = { '-': '\u2212' };
-  const list = effects.list.map(effect => ({ effect, ...toggle(effect.label, keys[effect.key] ?? effect.key, () => effects.toggle(effect.id)) }));
+  const list = effects.list.map(effect => ({ effect, ...toggle(effect.label, () => effects.toggle(effect.id), keys[effect.key] ?? effect.key) }));
 
   const main = button('Resume', resume, { kind: 'primary' });
   const node = element('div', { class: 'sheet', role: 'dialog', 'aria-labelledby': heading.id },
