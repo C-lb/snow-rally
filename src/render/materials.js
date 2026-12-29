@@ -990,7 +990,7 @@ export function createMaterials(textures, sun) {
     trim: createCarPart(textures, { name: 'trim', color: 0x17191c, roughness: 0.72 }, 0.28, 0.5),
     rim: createCarPart(textures, { name: 'rim', color: 0xe6e2d6, roughness: 0.4, metalness: 0.3 }, -0.12),
     tyre: createTyre(textures),
-    lights: createLamp({ name: 'lights', color: 0xfff4dc, emissive: 0xffe9c0, emissiveIntensity: 1.2 }, 0.2),
+    lights: createLamp({ name: 'lights', color: 0xd9d6c8, emissive: 0xffe9c0, emissiveIntensity: 0.35 }, 0.2),
     tail: createLamp({ name: 'tail', color: 0x7a0d0d, emissive: 0xff200e, emissiveIntensity: 1.4 }, 0.3),
     ghost: createGhost(),
   };
