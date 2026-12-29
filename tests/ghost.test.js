@@ -36,6 +36,42 @@ function fake({ fail = {} } = {}) {
   };
 }
 
+// Version 1 was driven on a road without crests.
+describe('ghosts from before the road changed', () => {
+  const old = (more = {}) => ({ ...ghost(more), v: 1 });
+
+  test('new ones are version 2, and are read back as that', () => {
+    expect(ghost().v).toBe(2);
+    expect(parseGhost(JSON.stringify(ghost())).ghost).toEqual(ghost());
+  });
+  test('importing one says why not', () => {
+    expect(parseGhost(JSON.stringify(old()))).toEqual({ ok: false, error: 'This ghost file is from a different version of the game.' });
+  });
+  test('a stored best or import reads as none', () => {
+    const backend = fake();
+    for (const kind of ['best', 'import']) backend.setItem(`snow-rally:${kind}:pinewood`, JSON.stringify(old()));
+    const storage = createStorage(backend);
+    expect(storage.getBest('pinewood')).toBeNull();
+    expect(storage.getImport('pinewood')).toBeNull();
+    for (const rival of ['best', 'import']) {
+      storage.settings.rival = rival;
+      expect(storage.getRival('pinewood')).toBeNull();
+    }
+  });
+  test('a new best takes the place of an old one, though it is slower', () => {
+    const backend = fake(), slower = ghost({ time: 3 });
+    backend.setItem('snow-rally:best:pinewood', JSON.stringify(old({ time: 2 })));
+    expect(createStorage(backend).saveBest(slower)).toBe('saved');
+    expect(createStorage(backend).getBest('pinewood')).toEqual(slower);
+  });
+});
+
+test('a best is kept for a code that only joins its accent once in small letters', () => {
+  const code = normaliseCode('T\u0308est'), storage = createStorage(fake());
+  expect(storage.saveBest(ghost({ code }))).toBe('saved');
+  expect(storage.getBest(code)?.code).toBe(code);
+});
+
 describe('recorder', () => {
   test('takes 20 samples a second, the last at the finish', () => {
     expect(ghost({ time: 2 }).samples).toHaveLength(41);
@@ -120,7 +156,7 @@ describe('parseGhost', () => {
 
   test.each([
     ['not JSON', '{oops'],
-    ['the literal NaN', '{"v":1,"time":NaN}'],
+    ['the literal NaN', '{"v":2,"time":NaN}'],
     ['null', 'null'],
     ['an array', '[]'],
     ['a number', '7'],
@@ -130,7 +166,7 @@ describe('parseGhost', () => {
   ])('rejects %s', (_, input) => rejects(input));
 
   test.each([
-    ['another version', g => { g.v = 2; }],
+    ['another version', g => { g.v = 3; }],
     ['no code', g => { delete g.code; }],
     ['a code no stage would have', g => { g.code = '  PINEWOOD '; }],
     ['a huge code', g => { g.code = 'a'.repeat(100000); }],
@@ -276,7 +312,7 @@ describe('storage', () => {
     const backend = fake();
     createStorage(backend).saveBest(fast);
     const [key] = backend.items.keys();
-    for (const junk of ['{', 'null', '{"v":1}', JSON.stringify({ ...fast, code: 'long lake' })]) {
+    for (const junk of ['{', 'null', '{"v":2}', JSON.stringify({ ...fast, code: 'long lake' })]) {
       backend.items.set(key, junk);
       expect(createStorage(backend).getBest('pinewood')).toBeNull();
       expect(createStorage(backend).saveBest(slow)).toBe('saved');

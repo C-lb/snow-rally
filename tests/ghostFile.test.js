@@ -3,7 +3,7 @@ import { MAX_BYTES } from '../src/game/ghost.js';
 import { readGhostFile } from '../src/game/ghostFile.js';
 
 const GHOST = {
-  v: 1, code: 'pinewood', name: 'Ann', time: 0.05, penalty: 0, sectors: [0, 0, 0, 0.05],
+  v: 2, code: 'pinewood', name: 'Ann', time: 0.05, penalty: 0, sectors: [0, 0, 0, 0.05],
   samples: [[0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0]],
 };
 const file = (text, more) => ({ size: text.length, text: async () => text, ...more });

@@ -63,6 +63,19 @@ test('an accented code is the same stage however the accents were typed', () => 
   expect(normaliseCode('e\u0301'.repeat(30))).toBe('\u00e9'.repeat(24));
 });
 
+// Some letters have a joined form with an accent only when small, such as \u1e97.
+test('a code is settled the first time, whatever letter and accent are in it', () => {
+  const range = (from, to) => Array.from({ length: to - from }, (_, i) => String.fromCodePoint(from + i));
+  const capitals = range(0x41, 0x2000).filter(c => /\p{Lu}|\p{Lt}/u.test(c)), marks = range(0x300, 0x370);
+  const pairs = capitals.flatMap(c => marks.map(m => c + m)).filter(pair => {
+    const small = pair.normalize('NFC').toLowerCase();
+    return small.normalize('NFC') !== small;
+  });
+  expect(pairs.length).toBeGreaterThan(50);
+  expect(pairs.filter(pair => normaliseCode(normaliseCode(pair)) !== normaliseCode(pair))).toEqual([]);
+  expect(normaliseCode('T\u0308est')).toBe('\u1e97est');
+});
+
 test('codes are collapsed, capped and defaulted', () => {
   expect(normaliseCode(' Long \t\n  LAKE ')).toBe('long lake');
   expect(normaliseCode('x'.repeat(30))).toBe('x'.repeat(24));

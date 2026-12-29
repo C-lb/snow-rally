@@ -1,11 +1,15 @@
 // Ghosts: a recorded run, as positions, so it replays the same on any machine.
 //
-// {v: 1, code, name, time, penalty, sectors: number[4], samples}
+// {v: VERSION, code, name, time, penalty, sectors: number[4], samples}
 // time is driving time without penalties, sectors are as in race.js, and a sample
 // is [x, y, z, heading, pitch, roll]. There are 20 samples a second of driving
 // time, sample i at i / 20s, except the last, which is at `time` exactly.
 
 import { normaliseCode } from './stage.js';
+
+// Must rise whenever the road or the car's physics change. A ghost from before would fly
+// over the new road or run under it, and its time would no longer be a fair one to beat.
+const VERSION = 2;
 
 export const RATE = 20;
 export const NAME_MAX = 24;
@@ -50,7 +54,7 @@ export function createRecorder() {
       const kept = samples.slice(0, count - 1);
       while (kept.length < count) kept.push(tidy(last));
       return {
-        v: 1, code, name: cleanName(name) || 'Driver', time: total, penalty,
+        v: VERSION, code, name: cleanName(name) || 'Driver', time: total, penalty,
         sectors: sectors.map(s => round(s, 3)), samples: kept,
       };
     },
@@ -98,7 +102,7 @@ export function parseGhost(text) {
     return fail('This is not a ghost file.');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return fail('This is not a ghost file.');
-  if (data.v !== 1) return fail('This ghost file is from a different version of the game.');
+  if (data.v !== VERSION) return fail('This ghost file is from a different version of the game.');
 
   const { code, name, time, penalty, sectors, samples } = data;
   if (typeof code !== 'string' || code.length > CODE_MAX || normaliseCode(code) !== code) return damaged();
@@ -114,7 +118,7 @@ export function parseGhost(text) {
   return {
     ok: true,
     ghost: {
-      v: 1, code, name: cleanName(name), time, penalty, sectors: [...sectors], samples: samples.map(s => [...s]),
+      v: VERSION, code, name: cleanName(name), time, penalty, sectors: [...sectors], samples: samples.map(s => [...s]),
     },
   };
 }

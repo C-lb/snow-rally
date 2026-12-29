@@ -36,8 +36,9 @@ const NOTE_CURVATURE = 1 / 200; // gentler than this counts as straight
 
 export function normaliseCode(text) {
   // A broken half of a character would not survive in a link.
-  // Accents typed as separate characters are joined on, as they look the same.
-  const clean = String(text).toWellFormed().normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Accents typed as separate characters are joined on, as they look the same. That comes
+  // after the change to small letters, as some letters only have a joined form when small.
+  const clean = String(text).toWellFormed().trim().toLowerCase().normalize('NFC').replace(/\s+/g, ' ');
   // Cap by grapheme so an emoji is never cut in half.
   const chars = Array.from(new Intl.Segmenter().segment(clean), g => g.segment);
   return chars.slice(0, MAX_CODE).join('').trim() || 'pinewood';
