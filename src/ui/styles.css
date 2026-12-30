@@ -174,12 +174,18 @@ fieldset :is(.actions, .notice) { margin-top: .6em; }
 /* A narrow window. The clock and the map share the top, and the pace notes go below them,
    where they stay put when a split time appears. */
 @media (max-width: 600px) {
-  .hud { display: grid; grid-template: minmax(calc(var(--size) * 11), auto) 1fr auto / minmax(0, 1fr) minmax(0, 43%); gap: var(--size); }
+  .hud { display: grid; grid-template: minmax(calc(var(--size) * 11), auto) minmax(0, 1fr) auto / minmax(0, 1fr) minmax(0, 43%); gap: var(--size); }
   .hud > * { position: static; min-width: 0; }
   .hud-clock { max-width: none; }
   .hud-progress { width: 100%; }
   .hud-middle, .hud-speed { grid-column: 1 / -1; width: 100%; transform: none; }
   .hud-count { font-size: 6em; }
+}
+/* Too short as well for the messages to go above the speed, so they go beside it. */
+@media (max-width: 600px) and (max-height: 470px) {
+  .hud-count, .hud-message { width: calc(100% - var(--size) * 13); text-align: left; }
+  .hud-count { font-size: 3.4em; }
+  .hud-message { font-size: 1.3em; line-height: 1.25; }
 }
 @media (max-width: 460px) {
   .toast { bottom: calc(var(--edge) + var(--size) * 6); } /* above the speed, not beside it */
